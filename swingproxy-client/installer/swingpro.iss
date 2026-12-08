@@ -38,7 +38,9 @@ SolidCompression=yes
 CloseApplications=no
 
 [Languages]
-Name: "id"; MessagesFile: "compiler:Languages\Indonesian.isl"
+; Bundled with the repo so CI (and any machine) builds without the
+; user-contributed language file installed in Inno Setup.
+Name: "id"; MessagesFile: "Indonesian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
