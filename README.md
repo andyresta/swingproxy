@@ -22,15 +22,17 @@ Client mengambil `protocol/` dari folder server, jadi simpan kedua folder berdam
 
 ## Mulai cepat
 
-1. **VPS:** ikuti [swingproxy-server/README.md](swingproxy-server/README.md). Hasilnya sebuah *link koneksi*
-   `https://KUNCI@vpn.domain.com/xxxx` untuk tiap perangkat.
+1. **VPS:** ikuti [swingproxy-server/README.md](swingproxy-server/README.md). Hasilnya sebuah *link koneksi*,
+   bentuknya tergantung mode auth server:
+   - mode **kunci** (default, `SWINGPROXY_AUTH=key`): `https://KUNCI@vpn.domain.com/<path-rahasia>` — satu kunci per perangkat (`device add`).
+   - mode **path** (`SWINGPROXY_AUTH=path`): `https://vpn.domain.com/<path-rahasia>` — tanpa kunci, **path-nya yang jadi password**.
 2. **Laptop:** ikuti [swingproxy-client/README.md](swingproxy-client/README.md), tempel link-nya, lalu klik **Hubungkan**.
 
 ## Fitur
 
 - Satu koneksi TLS (port 443) membawa banyak koneksi sekaligus (multiplexing), dengan flow control per koneksi.
 - TCP dan UDP (DNS, QUIC, game, panggilan suara) lewat tunnel.
-- Kunci terpisah per perangkat. Kunci bisa dicabut kapan saja tanpa restart server.
+- Kunci terpisah per perangkat (mode default), bisa dicabut kapan saja tanpa restart server — atau mode tanpa kunci di mana path rahasia itu sendiri yang jadi password.
 - Siapa pun yang membuka URL tanpa kunci yang benar hanya melihat halaman `404 Not Found` nginx biasa.
 - Mode **VPN penuh** (semua aplikasi, butuh admin) atau mode **proxy** (SOCKS5 + HTTP di `127.0.0.1:1080`, tanpa admin).
 - Tersambung ulang otomatis kalau koneksi putus.
