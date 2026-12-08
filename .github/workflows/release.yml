@@ -18,11 +18,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: swingproxy-client
-      - name: Install Inno Setup (latest official, >= 6.5.0)
+      - name: Install Inno Setup 7
         shell: pwsh
         run: |
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
           $exe = "$env:RUNNER_TEMP\innosetup.exe"
-          Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile $exe
+          Invoke-WebRequest -Uri $url -OutFile $exe
           Start-Process -FilePath $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
       - name: Build app + installer
         shell: pwsh
