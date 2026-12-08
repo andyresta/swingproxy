@@ -1,0 +1,21 @@
+//! SwingPRO client engine, shared by the GUI app and the CLI.
+
+pub mod config;
+pub mod console;
+pub mod direct;
+pub mod doh;
+pub mod engine;
+pub mod inbound;
+pub mod link;
+pub mod privilege;
+pub mod router;
+pub mod rules;
+pub mod tun_mode;
+pub mod tunnel;
+#[cfg(windows)]
+pub mod winnet;
+
+pub use config::{ClientConfig, Mode};
+pub use engine::{Engine, Phase, Status};
+pub use link::Endpoint;
+pub use rules::{Rules, SplitMode};

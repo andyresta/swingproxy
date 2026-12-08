@@ -1,0 +1,209 @@
+# SwingPRO (client)
+
+Client SwingPRO untuk Windows, macOS, dan Linux:
+
+- **`swingpro`**: aplikasi desktop dengan UI native (egui, dirender lewat OpenGL, tanpa webview).
+- **`swingpro-cli`**: versi command line, untuk skrip, server, atau debugging.
+
+Keduanya memakai config yang sama, dan mesinnya ada di `core/`.
+
+## Build
+
+Butuh Rust (https://rustup.rs). Folder `swingproxy-server` harus ada di sebelah folder ini, karena
+protokolnya diambil dari sana.
+
+```powershell
+cd swingproxy-client
+cargo build --release
+```
+
+Hasil build ada di `target\release\swingpro.exe` dan `target\release\swingpro-cli.exe`.
+
+## Pemakaian
+
+1. Buka `swingpro.exe`, lalu klik ikon roda gigi (⚙) di kanan atas.
+2. Isi **link koneksi**: `https://vpn.domainanda.com/path-rahasia` (server tanpa kunci), atau link
+   `https://KUNCI@...` dari `swingproxy-server device add ...` (server dengan kunci).
+3. Pilih mode:
+   - **VPN penuh**: semua aplikasi lewat tunnel (seperti WARP). Butuh hak Administrator/root.
+   - **Proxy saja**: hanya aplikasi yang diatur memakai proxy `127.0.0.1:1080` (SOCKS5 atau HTTP).
+     Tidak butuh admin.
+4. Kembali (←), lalu nyalakan **saklar besar** di tengah. Warna saklarnya: ungu = terhubung lewat
+   VPN, oranye = VPN tidak terjangkau dan memakai jaringan biasa (fallback), abu-abu = mati.
+
+Tema terang/gelap otomatis mengikuti pengaturan sistem.
+
+Kalau WiFi kafe memakai halaman login (*captive portal*), login dulu baru hubungkan.
+
+Untuk git dalam mode proxy:
+
+```powershell
+git config --global http.proxy http://127.0.0.1:1080
+```
+
+Versi command line:
+
+```powershell
+swingpro-cli --link "https://KUNCI@vpn.domainanda.com/xxxx" --save
+swingpro-cli                 # pakai config tersimpan
+swingpro-cli --mode tun      # VPN penuh (jalankan sebagai Administrator)
+```
+
+Lokasi config: `%APPDATA%\SwingPRO\config\config.toml` (Windows),
+`~/Library/Application Support/SwingPRO/config.toml` (macOS), `~/.config/swingpro/config.toml` (Linux).
+Config lama dari folder `SwingProxy` disalin otomatis saat pertama kali dibuka.
+Bisa diganti dengan `--config <file>`.
+
+## Fallback (seperti WARP)
+
+Opsi **"Kalau VPN gagal/putus, pakai jaringan biasa"** aktif secara default:
+
+- Kalau server tidak bisa dihubungi (VPS mati, port diblokir, internet putus sebentar), status menjadi
+  **"Tanpa VPN (jaringan biasa)"** dan internet tetap jalan tanpa VPN. Aplikasi terus mencoba
+  menyambung lagi di latar belakang (jeda 1 detik, naik bertahap sampai 15 detik), lalu kembali ke
+  VPN begitu server menjawab.
+- Mode VPN penuh: kalau tunnel putus dan percobaan sambung ulang cepat (±6 detik) gagal, adapter
+  TUN dilepas sehingga routing dan DNS kembali normal. Adapter dipasang lagi setelah server terhubung.
+- Kunci salah atau perangkat yang sudah dicabut **tidak** memicu fallback. Aplikasi berhenti dengan
+  pesan error, supaya Anda tidak mengira sedang memakai VPN padahal tidak.
+- Kalau opsi ini dimatikan, tidak ada traffic yang keluar di luar VPN (*kill switch*). Akibatnya,
+  internet terputus selama VPN putus.
+
+## Split tunnel (daftar IP/domain)
+
+Ada di bagian **Split tunnel** di aplikasi, atau lewat `--rule` di CLI. Pilih modenya:
+
+- **Daftar ini TIDAK lewat VPN** (default): alamat di daftar selalu memakai jaringan biasa.
+- **HANYA daftar ini yang lewat VPN**: selain yang ada di daftar, semuanya memakai jaringan biasa.
+
+Satu aturan per baris:
+
+| Aturan | Cocok dengan |
+|---|---|
+| `klikbca.com` | klikbca.com **dan semua subdomainnya** (www.klikbca.com, ib.klikbca.com, …) |
+| `*.go.id` | semua subdomain go.id (tidak termasuk `go.id` sendiri) |
+| `*bank*`, `cdn?.contoh.id` | wildcard: `*` = karakter apa saja, `?` = tepat satu karakter |
+| `1.2.3.4`, `2001:db8::1` | satu alamat IP |
+| `192.168.*`, `10.*.*.*` | wildcard IP (`192.168.*` sama dengan `192.168.0.0/16`) |
+| `10.0.0.0/8`, `2001:db8::/32` | rentang CIDR |
+| `# catatan` | komentar |
+
+```powershell
+swingpro-cli --rule klikbca.com --rule "*.go.id" --rule 192.168.* --save
+swingpro-cli --split-mode include --rule github.com --rule "*.githubusercontent.com" --save
+```
+
+Catatan:
+- Aturan domain berlaku untuk koneksi yang memakai nama domain, yang mencakup hampir semua
+  aplikasi. Kalau aplikasi langsung menghubungi alamat IP, aturan IP/CIDR yang dipakai.
+- Di mode VPN penuh, koneksi "langsung" dikirim lewat interface Wi-Fi/LAN asli, dan nama domainnya
+  di-resolve dengan DNS jaringan tersebut. Rentang IP/CIDR pada mode kecualikan juga dipasang sebagai
+  route OS, sehingga sepenuhnya melewati adapter VPN.
+
+## Mode VPN penuh
+
+### Windows
+
+- Butuh **`wintun.dll`** di folder yang sama dengan `swingpro.exe`. Unduh dari https://www.wintun.net
+  (zip resmi dari pembuat WireGuard), lalu ambil `wintun/bin/amd64/wintun.dll` (atau `arm64` untuk PC ARM).
+- Butuh hak Administrator. Aplikasi menyediakan tombol **"Jalankan sebagai Administrator"**.
+- Cara kerja: aplikasi membuat adapter jaringan "SwingPRO" dan mengarahkan semua traffic ke sana.
+  Alamat VPS dikecualikan supaya koneksi tunnel itu sendiri tidak ikut masuk. DNS dijawab lokal
+  dengan alamat sementara (198.18.x.x), lalu nama domain asli diteruskan ke server. Dengan begitu
+  blokir DNS di jaringan lokal tidak berpengaruh.
+- Saat aplikasi ditutup atau **Putuskan** diklik, routing dan DNS dikembalikan seperti semula.
+- Jaringan lokal (printer, router, 192.168.x.x) tetap bisa diakses langsung.
+
+Perlindungan tambahan (Windows, sejak 0.2.0):
+
+- **Rute asli tidak diubah.** SwingPRO memasang rute `0.0.0.0/1` + `128.0.0.0/1` ke adapter VPN.
+  Rute ini lebih spesifik daripada rute default, jadi tetap menang tanpa menyentuh rute default WiFi.
+  Versi lama (tun2proxy) menghapus semua rute default lalu membuatnya ulang dengan metric 200.
+- **IPv6 tidak bocor.** `::/1` + `8000::/1` juga diarahkan ke VPN, jadi IPv6 selalu lewat server.
+  Jika "Lewatkan IPv6" mati, aplikasi diarahkan ke IPv4 (alamat IPv6 tidak diberikan DNS).
+- **DNS tidak bocor** (bisa dimatikan: *Cegah kebocoran DNS*). Windows biasanya bertanya ke semua
+  server DNS sekaligus, termasuk DNS WiFi, sehingga jaringan lokal tetap bisa melihat nama situs.
+  Aturan firewall (WFP) sekarang memblokir DNS port 53 selain lewat VPN. Aturan ini *dinamis*:
+  Windows menghapusnya sendiri saat SwingPRO berhenti, termasuk kalau crash atau di-kill.
+  Nama domain yang ada di split tunnel tetap dicari SwingPRO lewat DNS jaringan.
+  Catatan: pencarian khusus Windows domain (SRV untuk login AD/GPO) tidak lewat aturan split tunnel.
+  Kalau aplikasi kantor bermasalah saat VPN aktif, matikan opsi ini.
+- **Pindah jaringan / bangun dari sleep.** Setiap 2 detik SwingPRO mengecek WiFi/kabel yang aktif.
+  Kalau berubah (WiFi lain, kabel dicolok, IP baru, atau komputer baru bangun dari sleep), rute
+  pengecualian dipindah ke jaringan baru dan tunnel langsung disambung ulang.
+- **Bersih setelah crash.** Rute yang dipasang dicatat di `%APPDATA%\SwingPRO\config
+etstate.toml`.
+  Kalau SwingPRO mati mendadak, rute itu dihapus saat aplikasi dibuka lagi. Rute ke adapter VPN
+  ikut hilang bersama adapternya, dan rute pengecualian tidak permanen (hilang setelah restart).
+- **Deteksi VPN/keamanan lain yang bentrok.** Klien seperti Cloudflare WARP / Cloudflare One
+  memfilter koneksi lewat WFP dan bisa memblokir socket SwingPRO (Windows melaporkannya sebagai
+  error 10013, WSAEACCES). Kalau itu terjadi, SwingPRO menampilkan pesan jelas ("matikan dulu
+  Cloudflare WARP") alih-alih kode mentah. Dua VPN penuh tidak bisa jalan bersamaan. SwingPRO
+  hanya mendeteksi dan memberi tahu — tidak menyentuh atau mematikan klien lain.
+
+### macOS / Linux
+
+Jalankan dengan root, misalnya `sudo ./swingpro`. Di Linux, ikon tray belum ada, dan GNOME
+membutuhkan ekstensi AppIndicator untuk itu nanti.
+
+## Kecepatan: buka koneksi tanpa bolak-balik ekstra (sejak 0.2.2)
+
+Saat membuka koneksi baru lewat tunnel, client langsung mengirim permintaan buka (`OPEN_TCP`)
+**bersamaan** dengan byte pertama aplikasi, tanpa menunggu server mengonfirmasi lebih dulu
+("eager open"). Server memang sudah menyangga data awal sampai koneksi ke tujuan siap, jadi tidak
+perlu perubahan di server. Ini memangkas **satu kali bolak-balik ke server per koneksi baru** —
+terasa besar kalau server jauh (mis. Indonesia ke VPS Eropa, ~150–200 ms per bolak-balik). Kalau
+server gagal menghubungi tujuan, kegagalan muncul sebagai koneksi yang terputus (bukan error di awal).
+
+## Lolos blokir domain (DoH + ECH)
+
+Client melindungi nama server dari jaringan lokal secara otomatis, tanpa perlu diatur:
+
+1. **DNS terenkripsi (DoH).** Alamat server ditanyakan lewat HTTPS ke Cloudflare, Google, AdGuard, dan OpenDNS
+   (ditanya bersamaan, jawaban tercepat dipakai), bukan ke DNS WiFi. Akibatnya DNS WiFi yang memblokir atau memalsukan jawaban
+   tidak berpengaruh.
+2. **Alamat cadangan.** Alamat dan kunci ECH terakhir yang berhasil disimpan di `servers.toml` (folder
+   config). Kalau semua DoH diblokir, client memakai DNS jaringan ditambah alamat tersimpan itu.
+3. **Encrypted Client Hello (ECH).** Kalau server menerbitkan kunci ECH (Cloudflare melakukannya
+   otomatis), nama domain dikirim dalam keadaan terenkripsi. Jaringan hanya melihat nama umum
+   `cloudflare-ech.com`.
+   - Kalau ECH tidak tembus, client menyambung ulang tanpa ECH. Nama domain lalu terlihat, dan log
+     mencatatnya.
+   - Di layar utama, baris **Nama domain** menunjukkan `Tersembunyi (ECH)` atau `Terlihat`.
+
+Cek apakah domain Anda punya kunci ECH:
+
+```powershell
+curl.exe -s -H "accept: application/dns-json" "https://1.1.1.1/dns-query?name=vpn.domainanda.com&type=HTTPS"
+```
+
+Kalau ada `ech=` di jawabannya, ECH aktif. Di Cloudflare, ECH ada di **SSL/TLS → Edge Certificates →
+Encrypted ClientHello**.
+
+## Status
+
+- ✅ Mode proxy (SOCKS5 + HTTP, TCP + UDP) sudah dites end-to-end di Windows.
+- ✅ DoH + ECH sudah dites ke server sungguhan di belakang Cloudflare (`ech=true`).
+- ✅ Fallback (server mati lalu memakai jaringan biasa, server hidup lalu kembali ke VPN) dan split tunnel
+  (mode kecualikan dan "hanya ini") sudah dites di mode proxy.
+- ⏳ Mode VPN penuh: kode lengkap, tapi baru bisa dites dengan VPS sungguhan dan `wintun.dll`.
+  Server lokal di laptop yang sama tidak bisa dipakai untuk tes ini, karena akan terjadi loop routing.
+- ⏳ macOS/Linux: kode sudah lintas platform, tapi belum di-build atau dites di OS tersebut.
+  Rencananya lewat GitHub Actions.
+- Rencana berikutnya: ikon tray, service latar belakang supaya UI tidak perlu admin, dan build otomatis.
+
+## Struktur kode
+
+```
+core/src/
+  link.rs      parsing link koneksi (https://KUNCI@host/path)
+  tunnel.rs    koneksi TLS (+ ECH) + WebSocket ke server, sambung ulang otomatis
+  doh.rs       DNS over HTTPS (alamat server + kunci ECH) dan cache alamat terakhir
+  inbound.rs   proxy lokal SOCKS5 (CONNECT + UDP) + HTTP (CONNECT + biasa)
+  tun_mode.rs  mode VPN penuh (TUN via tun2proxy: Wintun / utun / /dev/net/tun) + pantau jaringan
+  winnet.rs    Windows: rute, IPv6, DNS TUN, blokir bocor DNS (WFP), bersihkan sisa crash
+  engine.rs    start/stop + status (dipakai GUI dan CLI)
+  privilege.rs cek admin/root, relaunch sebagai Administrator (Windows)
+cli/           swingpro-cli
+app/           swingpro (UI egui)
+```

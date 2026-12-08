@@ -1,0 +1,102 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Only apps configured to use the local proxy go through the tunnel.
+    /// No admin rights needed.
+    #[default]
+    Proxy,
+    /// Full VPN: all traffic of the machine goes through the tunnel
+    /// (needs administrator / root).
+    Tun,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientConfig {
+    /// `https://KEY@host/path` from `swingproxy-server device add`.
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub mode: Mode,
+    /// Local SOCKS5 + HTTP proxy address.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// Route IPv6 through the tunnel as well (TUN mode).
+    #[serde(default)]
+    pub ipv6: bool,
+    /// Full VPN on Windows: block DNS that would leave outside the VPN
+    /// (Windows also asks the Wi-Fi's DNS server, which sees every name).
+    #[serde(default = "default_true")]
+    pub block_dns_leak: bool,
+    /// If the VPN cannot connect (or drops), use the normal network until it
+    /// is back, like WARP. Off = never send traffic outside the VPN.
+    #[serde(default = "default_true")]
+    pub fallback_direct: bool,
+    /// How `split_rules` are used: exclude (listed = normal network) or
+    /// include (only listed = VPN).
+    #[serde(default)]
+    pub split_mode: crate::rules::SplitMode,
+    /// Domains / IPs with wildcards and CIDR, see `rules.rs`.
+    #[serde(default)]
+    pub split_rules: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_listen() -> String {
+    "127.0.0.1:1080".into()
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new() }
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    let Some(dirs) = directories::ProjectDirs::from("", "", "SwingPRO") else {
+        return PathBuf::from("swingpro.toml");
+    };
+    let path = dirs.config_dir().join("config.toml");
+    // The app used to be called SwingProxy: carry its settings over once.
+    if !path.exists() {
+        if let Some(old) = directories::ProjectDirs::from("", "", "SwingProxy") {
+            let old = old.config_dir().join("config.toml");
+            if old.is_file() {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::copy(&old, &path);
+            }
+        }
+    }
+    path
+}
+
+impl ClientConfig {
+    pub fn load(path: &std::path::Path) -> Result<ClientConfig> {
+        match std::fs::read_to_string(path) {
+            Ok(t) => toml::from_str(&t).with_context(|| format!("invalid config {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ClientConfig::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, toml::to_string_pretty(self)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+}

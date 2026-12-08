@@ -1,0 +1,18 @@
+[package]
+name = "swingproxy-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SwingPRO client without GUI (servers, scripts, debugging)"
+
+[[bin]]
+name = "swingpro-cli"
+path = "src/main.rs"
+
+[dependencies]
+swingproxy-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

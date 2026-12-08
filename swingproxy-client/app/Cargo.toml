@@ -1,0 +1,21 @@
+[package]
+name = "swingproxy-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SwingPRO desktop app (native egui UI, no webview)"
+
+[[bin]]
+name = "swingpro"
+path = "src/main.rs"
+
+[dependencies]
+swingproxy-core = { path = "../core" }
+anyhow = "1"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "wayland", "x11"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+winresource = "0.1"

@@ -1,0 +1,553 @@
+// Release builds on Windows: no console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod logbuf;
+mod theme;
+mod widgets;
+
+use eframe::egui::{self, Align, Layout, RichText};
+use logbuf::LogBuffer;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use swingproxy_core::config::default_config_path;
+use swingproxy_core::{ClientConfig, Endpoint, Engine, Mode, Phase, Rules, SplitMode};
+use theme::Pal;
+
+#[derive(PartialEq)]
+enum Page {
+    Home,
+    Settings,
+}
+
+struct App {
+    engine: Arc<Mutex<Engine>>,
+    cfg: ClientConfig,
+    cfg_path: PathBuf,
+    logs: LogBuffer,
+    page: Page,
+    show_link: bool,
+    show_logs: bool,
+    /// Message for the user (validation errors, save errors).
+    notice: Option<String>,
+    rate: RateMeter,
+    /// Split tunnel rules as edited (one per line).
+    rules_text: String,
+    /// Height of the home page info card (for bottom alignment).
+    card_h: f32,
+}
+
+#[derive(Default)]
+struct RateMeter {
+    last: Option<(Instant, u64, u64)>,
+    up: f64,
+    down: f64,
+}
+
+impl RateMeter {
+    fn update(&mut self, tx: u64, rx: u64) {
+        let now = Instant::now();
+        match self.last {
+            Some((t, ptx, prx)) => {
+                let dt = now.duration_since(t).as_secs_f64();
+                if dt >= 1.0 {
+                    self.up = tx.saturating_sub(ptx) as f64 / dt;
+                    self.down = rx.saturating_sub(prx) as f64 / dt;
+                    self.last = Some((now, tx, rx));
+                }
+            }
+            None => self.last = Some((now, tx, rx)),
+        }
+    }
+}
+
+fn human_bytes(b: f64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = b;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{v:.0} {}", U[i]) } else { format!("{v:.1} {}", U[i]) }
+}
+
+fn human_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+}
+
+fn rule_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+fn rule_count(text: &str) -> usize {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).count()
+}
+
+impl App {
+    fn new(engine: Arc<Mutex<Engine>>, cfg: ClientConfig, cfg_path: PathBuf, logs: LogBuffer, autoconnect: bool) -> App {
+        let rules_text = cfg.split_rules.join("\n");
+        let mut app = App {
+            engine,
+            cfg,
+            cfg_path,
+            logs,
+            page: Page::Home,
+            show_link: false,
+            show_logs: false,
+            notice: None,
+            rate: RateMeter::default(),
+            rules_text,
+            card_h: 0.0,
+        };
+        if autoconnect && !app.cfg.link.trim().is_empty() {
+            app.connect();
+        }
+        app
+    }
+
+    /// Copy the edited fields into the config, validate and save.
+    /// Returns false (with a notice) if something is invalid.
+    fn apply_settings(&mut self, require_link: bool) -> bool {
+        self.notice = None;
+        self.cfg.link = self.cfg.link.trim().to_string();
+        if require_link || !self.cfg.link.is_empty() {
+            if let Err(e) = Endpoint::parse(&self.cfg.link) {
+                self.notice = Some(format!("Link koneksi tidak valid: {e}"));
+                return false;
+            }
+        }
+        self.cfg.split_rules = rule_lines(&self.rules_text);
+        if let Err(errs) = Rules::parse(self.cfg.split_mode, &self.cfg.split_rules) {
+            self.notice = Some(format!("Aturan split tunnel tidak valid:\n{}", errs.join("\n")));
+            return false;
+        }
+        if let Err(e) = self.cfg.save(&self.cfg_path) {
+            self.notice = Some(format!("Gagal menyimpan pengaturan: {e}"));
+            return false;
+        }
+        true
+    }
+
+    fn connect(&mut self) {
+        if self.cfg.link.trim().is_empty() {
+            self.page = Page::Settings;
+            self.notice = Some("Tempel link koneksi dulu, lalu nyalakan lagi.".into());
+            return;
+        }
+        if !self.apply_settings(true) {
+            self.page = Page::Settings;
+            return;
+        }
+        self.rate = RateMeter::default();
+        self.engine.lock().unwrap().start(self.cfg.clone());
+    }
+
+    fn disconnect(&mut self) {
+        self.engine.lock().unwrap().stop();
+    }
+
+    #[cfg(windows)]
+    fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
+        let _ = self.cfg.save(&self.cfg_path);
+        let cfg = self.cfg_path.to_string_lossy().into_owned();
+        match swingproxy_core::privilege::relaunch_elevated(&["--autoconnect", "--config", &cfg]) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+    }
+
+    fn needs_admin(&self) -> bool {
+        self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated()
+    }
+
+    fn admin_banner(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        widgets::banner(ui, p.warn, |ui| {
+            ui.label(RichText::new("Mode VPN penuh butuh hak Administrator").strong().color(p.warn));
+            ui.label(RichText::new(swingproxy_core::privilege::elevation_hint()).small());
+            #[cfg(windows)]
+            {
+                ui.add_space(4.0);
+                if ui.button("Jalankan sebagai Administrator").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.relaunch_as_admin(&ctx);
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ home page
+
+    fn home(&mut self, ui: &mut egui::Ui, p: &Pal, status: &swingproxy_core::Status, phase: &Phase, busy: bool) {
+        // Top bar: logo + name, gear on the right.
+        ui.horizontal(|ui| {
+            widgets::logo(ui, p, 26.0);
+            ui.label(RichText::new("SwingPRO").size(17.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::gear_button(ui, p).clicked() {
+                    self.notice = None;
+                    self.page = Page::Settings;
+                }
+            });
+        });
+
+        ui.vertical_centered(|ui| {
+            ui.add_space(48.0);
+            self.switch_and_status(ui, p, phase, busy);
+        });
+        // Pin the info card to the bottom, using its height from the last frame.
+        ui.add_space((ui.available_height() - self.card_h).max(12.0));
+        let top = ui.cursor().top();
+        self.info_card(ui, p, status, phase, busy);
+        let h = ui.min_rect().bottom() - top;
+        if (h - self.card_h).abs() > 0.5 {
+            self.card_h = h;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool) {
+        let server = Endpoint::parse(&self.cfg.link).map(|e| e.host).unwrap_or_default();
+        // (switch on, spinner, attention colour, title, title colour, subtitle, subtitle colour)
+        let (on, spin, attention, title, title_color, sub, sub_color) = match phase {
+            Phase::Stopped => (false, false, None, "Tidak terhubung", p.text, "Internet Anda tidak lewat VPN".to_string(), p.weak),
+            Phase::Connecting => (true, true, None, "Menghubungkan…", p.text, format!("ke {server}"), p.weak),
+            Phase::Connected => (true, false, None, "Terhubung", p.accent, "Internet Anda lewat VPN pribadi".to_string(), p.weak),
+            Phase::Reconnecting(why) => (true, true, None, "Menyambung ulang…", p.text, why.clone(), p.weak),
+            Phase::Direct(_) => (
+                true,
+                false,
+                Some(p.warn),
+                "Tanpa VPN",
+                p.warn,
+                "Server tidak terjangkau. Internet tetap jalan lewat jaringan biasa, mencoba lagi otomatis.".to_string(),
+                p.weak,
+            ),
+            Phase::Stopping => (false, true, None, "Memutuskan…", p.text, String::new(), p.weak),
+            Phase::Failed(e) => (false, false, None, "Gagal tersambung", p.err, e.clone(), p.err),
+        };
+
+        let resp = widgets::big_toggle(ui, p, on, spin, attention);
+        if resp.clicked() && !matches!(phase, Phase::Stopping) {
+            if busy { self.disconnect() } else { self.connect() }
+        }
+
+        ui.add_space(22.0);
+        ui.label(RichText::new(title).size(24.0).strong().color(title_color));
+        ui.add_space(2.0);
+        if !sub.is_empty() {
+            ui.add(egui::Label::new(RichText::new(sub).size(13.5).color(sub_color)).wrap());
+        }
+        if let Phase::Direct(why) = phase {
+            ui.label(RichText::new(why).small().color(p.weak));
+        }
+
+        if let Some(n) = self.notice.clone() {
+            ui.add_space(10.0);
+            widgets::banner(ui, p.err, |ui| {
+                ui.label(RichText::new(n).color(p.err));
+            });
+        }
+        if self.needs_admin() && !busy {
+            ui.add_space(10.0);
+            self.admin_banner(ui, p);
+        }
+    }
+
+    fn info_card(&mut self, ui: &mut egui::Ui, p: &Pal, status: &swingproxy_core::Status, phase: &Phase, busy: bool) {
+        let row = |ui: &mut egui::Ui, k: &str, v: String| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(k).color(p.weak));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(v).strong());
+                });
+            });
+        };
+        widgets::card(ui, p, |ui| {
+            let server = Endpoint::parse(&self.cfg.link).map(|e| e.display()).unwrap_or_else(|_| "belum diatur".into());
+            row(ui, "Server", server);
+            let mode = match self.cfg.mode {
+                Mode::Tun => "VPN penuh".to_string(),
+                Mode::Proxy => format!("Proxy · {}", self.cfg.listen),
+            };
+            row(ui, "Mode", mode);
+            let n = rule_count(&self.rules_text);
+            let split = match (n, self.cfg.split_mode) {
+                (0, _) => "Mati".to_string(),
+                (n, SplitMode::Exclude) => format!("{n} aturan dikecualikan"),
+                (n, SplitMode::Include) => format!("Hanya {n} aturan"),
+            };
+            row(ui, "Split tunnel", split);
+            if busy && matches!(phase, Phase::Connected | Phase::Direct(_) | Phase::Reconnecting(_)) {
+                let c = &status.counters;
+                let (tx, rx) = (c.tx.load(Ordering::Relaxed), c.rx.load(Ordering::Relaxed));
+                self.rate.update(tx, rx);
+                if matches!(phase, Phase::Connected) {
+                    let hidden = status.ech.load(Ordering::Relaxed);
+                    row(ui, "Nama domain", if hidden { "Tersembunyi (ECH)".into() } else { "Terlihat".into() });
+                }
+                ui.separator();
+                row(ui, "Unduh", format!("{}/s", human_bytes(self.rate.down)));
+                row(ui, "Unggah", format!("{}/s", human_bytes(self.rate.up)));
+                row(ui, "Total", format!("{} / {}", human_bytes(rx as f64), human_bytes(tx as f64)));
+                if let Some(d) = status.connected_for() {
+                    row(ui, "Durasi", human_duration(d));
+                }
+            }
+        });
+    }
+
+    // -------------------------------------------------------- settings page
+
+    fn settings(&mut self, ui: &mut egui::Ui, p: &Pal, busy: bool) {
+        ui.horizontal(|ui| {
+            if widgets::back_button(ui, p).clicked() {
+                // Running settings can't be edited, so only save when stopped.
+                if busy || self.apply_settings(false) {
+                    self.page = Page::Home;
+                }
+            }
+            ui.label(RichText::new("Pengaturan").size(17.0).strong());
+        });
+        ui.add_space(4.0);
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if busy {
+                widgets::banner(ui, p.accent, |ui| {
+                    ui.label("Matikan koneksi dulu untuk mengubah pengaturan.");
+                });
+            }
+            if let Some(n) = self.notice.clone() {
+                ui.add_space(6.0);
+                widgets::banner(ui, p.err, |ui| {
+                    ui.label(RichText::new(n).color(p.err));
+                });
+            }
+
+            ui.add_enabled_ui(!busy, |ui| {
+                self.connection_section(ui, p);
+                if self.needs_admin() {
+                    ui.add_space(8.0);
+                    self.admin_banner(ui, p);
+                }
+
+                widgets::section_title(ui, p, "Fallback");
+                widgets::card(ui, p, |ui| {
+                    let fallback_desc = if self.cfg.fallback_direct {
+                            "Internet tetap jalan saat server tidak terjangkau; VPN tersambung lagi otomatis."
+                        } else {
+                            "Kill switch: tidak ada traffic di luar VPN, internet putus selama VPN putus."
+                    };
+                    widgets::switch_row(ui, p, &mut self.cfg.fallback_direct, "Pakai jaringan biasa kalau VPN gagal", fallback_desc);
+                });
+
+                self.split_section(ui, p);
+
+                widgets::section_title(ui, p, "Lanjutan");
+                widgets::card(ui, p, |ui| {
+                    ui.label(RichText::new("Alamat proxy lokal").strong());
+                    ui.label(RichText::new("SOCKS5 + HTTP di port yang sama.").small().color(p.weak));
+                    ui.add(egui::TextEdit::singleline(&mut self.cfg.listen).desired_width(f32::INFINITY));
+                    ui.add_space(8.0);
+                    widgets::switch_row(ui, p, &mut self.cfg.ipv6, "Lewatkan IPv6", "Mode VPN penuh. Mati: aplikasi diarahkan ke IPv4. Hidup: aplikasi boleh memakai IPv6. Keduanya lewat server, tidak bocor.");
+                    ui.add_space(8.0);
+                    widgets::switch_row(ui, p, &mut self.cfg.block_dns_leak, "Cegah kebocoran DNS", "Mode VPN penuh (Windows): DNS hanya lewat VPN. Matikan kalau aplikasi kantor tidak bisa menemukan servernya.");
+                });
+            });
+
+            widgets::section_title(ui, p, "Log");
+            widgets::card(ui, p, |ui| {
+                widgets::switch_row(ui, p, &mut self.show_logs, "Tampilkan log", "Untuk mencari tahu kalau ada masalah.");
+                if self.show_logs {
+                    ui.add_space(4.0);
+                    if ui.button("Salin log").clicked() {
+                        ui.ctx().copy_text(self.logs.lines().join("\n"));
+                    }
+                    egui::Frame::new().fill(p.field).corner_radius(8).inner_margin(8).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::both().max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
+                            for line in self.logs.lines() {
+                                ui.label(RichText::new(line).monospace().size(11.0));
+                            }
+                        });
+                    });
+                }
+            });
+
+            ui.add_space(14.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(format!("SwingPRO {}", env!("CARGO_PKG_VERSION"))).small().color(p.weak));
+            });
+            ui.add_space(6.0);
+        });
+    }
+
+    fn connection_section(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        widgets::section_title(ui, p, "Koneksi");
+        widgets::card(ui, p, |ui| {
+            ui.label(RichText::new("Link koneksi").strong());
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 78.0;
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cfg.link)
+                        .password(!self.show_link)
+                        .hint_text("https://vpn.domain.com/path-rahasia")
+                        .desired_width(w),
+                );
+                if ui.add_sized([70.0, 28.0], egui::Button::new(if self.show_link { "Sembunyi" } else { "Lihat" })).clicked() {
+                    self.show_link = !self.show_link;
+                }
+            });
+            ui.label(RichText::new("Alamat server + path rahasia. Kalau server memakai kunci: https://KUNCI@domain/path.").small().color(p.weak));
+
+            ui.add_space(12.0);
+            ui.label(RichText::new("Mode").strong());
+            widgets::segmented(ui, p, &mut self.cfg.mode, &[(Mode::Tun, "VPN penuh"), (Mode::Proxy, "Proxy saja")]);
+            let desc = match self.cfg.mode {
+                Mode::Tun => "Semua aplikasi lewat VPN. Butuh hak Administrator.".to_string(),
+                Mode::Proxy => format!(
+                    "Hanya aplikasi yang diatur ke proxy {} (SOCKS5/HTTP). Tanpa admin. Git: git config --global http.proxy http://{}",
+                    self.cfg.listen, self.cfg.listen
+                ),
+            };
+            ui.add(egui::Label::new(RichText::new(desc).small().color(p.weak)).wrap());
+        });
+    }
+
+    fn split_section(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        widgets::section_title(ui, p, "Split tunnel");
+        widgets::card(ui, p, |ui| {
+            widgets::segmented(
+                ui,
+                p,
+                &mut self.cfg.split_mode,
+                &[(SplitMode::Exclude, "Kecualikan"), (SplitMode::Include, "Hanya ini")],
+            );
+            let desc = match self.cfg.split_mode {
+                SplitMode::Exclude => "Alamat di daftar ini TIDAK lewat VPN (pakai jaringan biasa).",
+                SplitMode::Include => "HANYA alamat di daftar ini yang lewat VPN, sisanya jaringan biasa.",
+            };
+            ui.label(RichText::new(desc).small().color(p.weak));
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.rules_text)
+                    .hint_text("satu aturan per baris, contoh:\nklikbca.com\n*.go.id\n*bank*\n192.168.*\n10.0.0.0/8")
+                    .desired_rows(6)
+                    .desired_width(f32::INFINITY)
+                    .code_editor(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "domain.com = domain + semua subdomain · *.domain.com = subdomain saja · \
+                         * dan ? = wildcard · IP, 192.168.*, atau CIDR 10.0.0.0/8 · # = komentar",
+                    )
+                    .small()
+                    .color(p.weak),
+                )
+                .wrap(),
+            );
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let (status, busy) = {
+            let e = self.engine.lock().unwrap();
+            (e.status(), e.is_busy())
+        };
+        let phase = status.phase();
+        if busy {
+            // Keep stats and state fresh while something is happening.
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+        let p = theme::current(ui.ctx());
+
+        egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            match self.page {
+                Page::Home => self.home(ui, &p, &status, &phase, busy),
+                Page::Settings => self.settings(ui, &p, busy),
+            }
+        });
+    }
+}
+
+fn icon() -> egui::IconData {
+    let n = 64u32;
+    let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+    let c = (n as f32 - 1.0) / 2.0;
+    for y in 0..n {
+        for x in 0..n {
+            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+            let px = if d <= 31.0 {
+                if (17.0..=23.0).contains(&d) && (y as f32) < c + 6.0 {
+                    [255, 255, 255, 255] // arc
+                } else if d <= 6.0 {
+                    [255, 255, 255, 255] // dot
+                } else {
+                    [79, 70, 229, 255] // indigo disc
+                }
+            } else {
+                [0, 0, 0, 0]
+            };
+            rgba.extend_from_slice(&px);
+        }
+    }
+    egui::IconData { rgba, width: n, height: n }
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    let autoconnect = args.iter().any(|a| a == "--autoconnect");
+    // --config <file>: use another config file (default: the per-user config dir)
+    let cfg_path = args
+        .iter()
+        .position(|a| a == "--config")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .unwrap_or_else(default_config_path);
+    let logs = LogBuffer::new(400);
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,tun2proxy=warn,ipstack=warn,tun=warn")),
+        )
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(logs.clone())
+        .init();
+    // VPN mode runs netsh/route: keep their cmd windows from popping up.
+    swingproxy_core::console::hide_child_consoles();
+    // Routes left behind if SwingPRO crashed or was killed last time.
+    swingproxy_core::tun_mode::cleanup_stale();
+
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    let engine = Arc::new(Mutex::new(Engine::new(rt.handle().clone())));
+    let cfg = ClientConfig::load(&cfg_path).unwrap_or_default();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("SwingPRO")
+            .with_inner_size([360.0, 600.0])
+            .with_resizable(false)
+            .with_maximize_button(false)
+            .with_icon(icon()),
+        ..Default::default()
+    };
+    let e2 = engine.clone();
+    let result = eframe::run_native(
+        "SwingPRO",
+        options,
+        Box::new(move |cc| {
+            theme::setup(&cc.egui_ctx);
+            Ok(Box::new(App::new(e2, cfg, cfg_path, logs, autoconnect)))
+        }),
+    );
+    // Window closed: disconnect and restore network settings before exiting.
+    engine.lock().unwrap().shutdown(Duration::from_secs(10));
+    result
+}

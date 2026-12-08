@@ -1,0 +1,18 @@
+# Rust build output
+target/
+**/target/
+
+# Built installers / packages (produced by CI or locally)
+dist/
+
+# Secrets — NEVER commit
+.env
+*.env
+!*.env.example
+*.pem
+*.key
+
+# OS cruft
+.DS_Store
+Thumbs.db
+*.tgz

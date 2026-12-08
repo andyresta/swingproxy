@@ -1,0 +1,33 @@
+services:
+  swingproxy:
+    build: .
+    image: swingproxy-server:local
+    container_name: swingproxy
+    restart: unless-stopped
+    # Host network: the server listens on 127.0.0.1:9443 of the VPS itself,
+    # where nginx forwards the secret path. Nothing is exposed to the internet
+    # directly, and outgoing traffic (IPv4 + IPv6) needs no Docker NAT.
+    network_mode: host
+    volumes:
+      - data:/etc/swingproxy
+    environment:
+      RUST_LOG: info
+      # Path rahasia pilihan sendiri, contoh /jalur-rahasia-saya (huruf, angka, - . _ ~ /).
+      # Isi di file .env di folder ini: SWINGPROXY_PATH=/jalur-rahasia-saya
+      # Kosong = pakai path acak dari server.toml.
+      SWINGPROXY_PATH: ${SWINGPROXY_PATH:-}
+      # path = tanpa kunci: siapa pun yang tahu path bisa terhubung (path = password).
+      # key (default) = tiap perangkat punya kunci sendiri dari `device add`.
+      SWINGPROXY_AUTH: ${SWINGPROXY_AUTH:-}
+      # Alamat publik untuk link, contoh https://vpn.domain.com (kosong = dari server.toml).
+      SWINGPROXY_PUBLIC_URL: ${SWINGPROXY_PUBLIC_URL:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  data:
+    name: swingproxy-data

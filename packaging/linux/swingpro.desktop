@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SwingPRO
+GenericName=VPN Client
+Comment=SwingPRO VPN client
+Exec=swingpro
+Icon=swingpro
+Terminal=false
+Categories=Network;Security;
+StartupWMClass=swingpro
