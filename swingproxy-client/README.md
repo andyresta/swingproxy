@@ -232,6 +232,10 @@ Encrypted ClientHello**.
 - ✅ macOS/Linux: di-build otomatis lewat GitHub Actions (`.dmg`, `.deb`, `.tar.gz`), tapi belum
   dites langsung di OS tersebut.
 - ✅ Ikon tray + tutup ke tray (0.2.5).
+- ✅ 0.2.6: macOS memakai rute sendiri (`0.0.0.0/1` + `128.0.0.0/1`, rute default tidak disentuh);
+  ECH dicoba lagi otomatis setelah gagal; tombol "Jalankan sebagai Administrator" di Windows,
+  macOS (dialog password), dan Linux (pkexec). Bagian macOS/Linux baru lolos build CI, belum
+  dites langsung di OS tersebut.
 - Rencana berikutnya: service latar belakang supaya UI tidak perlu admin.
 
 ## Struktur kode
@@ -244,8 +248,9 @@ core/src/
   inbound.rs   proxy lokal SOCKS5 (CONNECT + UDP) + HTTP (CONNECT + biasa)
   tun_mode.rs  mode VPN penuh (TUN via tun2proxy: Wintun / utun / /dev/net/tun) + pantau jaringan
   winnet.rs    Windows: rute, IPv6, DNS TUN, blokir bocor DNS (WFP), bersihkan sisa crash
+  macnet.rs    macOS: rute /1 ke utun, rute pengecualian, DNS (dynamic store), bersihkan sisa crash
   engine.rs    start/stop + status (dipakai GUI dan CLI)
-  privilege.rs cek admin/root, relaunch sebagai Administrator (Windows)
+  privilege.rs cek admin/root, relaunch sebagai Administrator (UAC / dialog password macOS / pkexec)
 cli/           swingpro-cli
 app/           swingpro (UI egui)
 ```
