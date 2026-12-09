@@ -40,7 +40,9 @@ Atau jalankan manual tanpa rilis: tab **Actions → Build installers → Run wor
 
 ## Catatan platform
 
-- **TUN/VPN butuh hak admin:** Windows (UAC), Linux/macOS (`sudo`). Mode proxy tanpa root.
+- **TUN/VPN butuh hak admin:** tombol "Jalankan sebagai Administrator" di banner kuning
+  memunculkan UAC (Windows), dialog password macOS, atau pkexec (Linux). `sudo` juga bisa.
+  Mode proxy tanpa root.
 - **Linux** butuh pustaka sistem: `libgl1`, `libxkbcommon0` (lihat `Depends` di .deb).
 - **macOS .dmg belum di-notarisasi** (tanpa akun Apple Developer). Pengguna buka
   dengan klik-kanan → Open, atau `xattr -dr com.apple.quarantine /Applications/SwingPRO.app`.

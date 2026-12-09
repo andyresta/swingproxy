@@ -20,4 +20,5 @@ pub mod winnet;
 pub use config::{ClientConfig, Mode};
 pub use engine::{Engine, Phase, Status};
 pub use link::Endpoint;
+pub use tunnel::EchState;
 pub use rules::{Rules, SplitMode};

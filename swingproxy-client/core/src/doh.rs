@@ -330,10 +330,11 @@ pub fn remember(host: &str, answer: &Answer) {
     let entry = CacheEntry { ips: answer.ips.clone(), ech: answer.ech.as_deref().map(to_hex).unwrap_or_default() };
     file.servers.insert(host.to_ascii_lowercase(), entry);
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::privilege::create_user_dir(dir);
     }
     if let Ok(text) = toml::to_string_pretty(&file) {
         let _ = std::fs::write(&path, text);
+        crate::privilege::give_to_user(&path);
     }
 }
 

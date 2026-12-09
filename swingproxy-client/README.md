@@ -146,8 +146,7 @@ Perlindungan tambahan (Windows, sejak 0.2.0):
 - **Pindah jaringan / bangun dari sleep.** Setiap 2 detik SwingPRO mengecek WiFi/kabel yang aktif.
   Kalau berubah (WiFi lain, kabel dicolok, IP baru, atau komputer baru bangun dari sleep), rute
   pengecualian dipindah ke jaringan baru dan tunnel langsung disambung ulang.
-- **Bersih setelah crash.** Rute yang dipasang dicatat di `%APPDATA%\SwingPRO\config
-etstate.toml`.
+- **Bersih setelah crash.** Rute yang dipasang dicatat di `%APPDATA%\SwingPRO\config\netstate.toml`.
   Kalau SwingPRO mati mendadak, rute itu dihapus saat aplikasi dibuka lagi. Rute ke adapter VPN
   ikut hilang bersama adapternya, dan rute pengecualian tidak permanen (hilang setelah restart).
 - **Deteksi VPN/keamanan lain yang bentrok.** Klien seperti Cloudflare WARP / Cloudflare One
@@ -156,9 +155,35 @@ etstate.toml`.
   Cloudflare WARP") alih-alih kode mentah. Dua VPN penuh tidak bisa jalan bersamaan. SwingPRO
   hanya mendeteksi dan memberi tahu — tidak menyentuh atau mematikan klien lain.
 
+### macOS (sejak 0.2.6)
+
+Cara kerjanya sama dengan Windows: SwingPRO mengatur rute dan DNS sendiri, tanpa tproxy-config.
+
+- **Rute default tidak diubah.** Rute `0.0.0.0/1` + `128.0.0.0/1` dipasang ke `utun` VPN. Versi
+  0.2.5 ke bawah mengganti rute default ke VPN; kalau pengembaliannya gagal, Mac tidak bisa
+  internet sampai Wi-Fi dimatikan-nyalakan (`Network is unreachable`). Sekarang rute default Wi-Fi
+  tidak pernah disentuh, dan rute VPN hilang sendiri bersama `utun` (termasuk kalau crash).
+- **DNS lewat VPN.** DNS layanan jaringan utama diarahkan ke VPN hanya di *dynamic store*
+  (`State:`), bukan di System Settings. Kalau macOS menimpanya (perpanjangan DHCP), SwingPRO
+  mengarahkannya lagi dalam 2 detik. Saat putus, DNS lama dikembalikan.
+- **Pindah jaringan / bangun dari sleep** seperti di Windows: rute pengecualian dan DNS pindah ke
+  jaringan baru, lalu tunnel disambung ulang.
+- **Bersih setelah crash.** Yang perlu dikembalikan dicatat di `/var/run/swingpro-netstate.toml`
+  dan dibersihkan saat SwingPRO dibuka lagi (dengan `sudo`). Sisa rute default rusak dari versi lama
+  juga diperbaiki saat itu.
+- IPv6 belum diarahkan ke VPN di macOS.
+
 ### macOS / Linux
 
-Jalankan dengan root, misalnya `sudo ./swingpro`. Di Linux, ikon tray memakai StatusNotifierItem
+macOS (sejak 0.2.6): buka SwingPRO seperti aplikasi biasa. Saat mode VPN penuh dipilih, klik
+**Jalankan sebagai Administrator**, lalu macOS menampilkan dialog password. SwingPRO dibuka ulang
+dengan hak administrator dan langsung menyambung, tanpa Terminal. Config dan file lain tetap milik
+akun Anda. Dari Terminal, `sudo` tetap bisa dipakai.
+
+Linux (sejak 0.2.6): sama, tombol **Jalankan sebagai Administrator** memakai `pkexec`, sehingga
+desktop (GNOME, KDE, XFCE, ...) menampilkan dialog password. Tanpa pkexec/polkit, jalankan dengan
+root, misalnya `sudo ./swingpro`. Ikon tray bisa tidak muncul saat berjalan sebagai root (bus D-Bus
+milik user); jendela tetap jalan. Di Linux, ikon tray memakai StatusNotifierItem
 (D-Bus): langsung tampil di KDE, XFCE, Cinnamon, dan GNOME bawaan Ubuntu. GNOME polos butuh ekstensi
 *AppIndicator and KStatusNotifierItem Support*. Tanpa tray, menutup jendela akan keluar seperti biasa.
 

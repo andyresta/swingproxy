@@ -3,8 +3,9 @@
 //! the tunnel. DNS is answered locally with "fake" addresses so that host
 //! names are resolved by the server, never by the local network.
 //!
-//! Routes and DNS: on Windows SwingPRO sets them up itself (`winnet.rs`:
-//! IPv6 captured, DNS leaks blocked, crash-safe); elsewhere tproxy-config does.
+//! Routes and DNS: on Windows (`winnet.rs`: IPv6 captured, DNS leaks blocked)
+//! and macOS (`macnet.rs`) SwingPRO sets them up itself, with /1 routes that
+//! never touch the default route (crash-safe); on Linux tproxy-config does.
 //! While the TUN is up the physical network is watched: another Wi-Fi, a cable
 //! or waking from sleep moves the bypass routes and reconnects the tunnel.
 
@@ -67,10 +68,9 @@ pub fn cleanup_stale() {
     if crate::privilege::is_elevated() {
         crate::winnet::cleanup_stale();
     }
-    // A default route into a TUN that is gone: the Mac has no internet.
     #[cfg(target_os = "macos")]
     if crate::privilege::is_elevated() {
-        crate::macnet::repair_default_route(None);
+        crate::macnet::cleanup_stale();
     }
 }
 
@@ -122,13 +122,18 @@ pub async fn run(
     args.tcp_timeout = 600;
     args.udp_timeout = 30;
 
-    // Windows: routes and DNS are ours (winnet). Elsewhere: tproxy-config.
+    // Windows / macOS: routes and DNS are ours (winnet / macnet). Linux: tproxy-config.
     #[cfg(windows)]
     {
         args.setup = false;
         crate::winnet::cleanup_stale();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        args.setup = false;
+        let _ = tokio::task::spawn_blocking(crate::macnet::cleanup_stale).await;
+    }
+    #[cfg(target_os = "linux")]
     {
         args.setup = true;
         for &(ip, len) in &bypass {
@@ -179,7 +184,36 @@ pub async fn run(
             }
         }
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let net = {
+        // Wait for the utun to exist, then route into it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let tun = loop {
+            if let Some(found) = crate::macnet::find_tun() {
+                break found;
+            }
+            if task.is_finished() || tokio::time::Instant::now() > deadline {
+                stop.cancel();
+                return Err(finish(task.await).err().unwrap_or_else(|| anyhow::anyhow!("antarmuka VPN (TUN) tidak muncul")));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let (b, p) = (bypass.clone(), phys.clone());
+        match tokio::task::spawn_blocking(move || crate::macnet::NetSetup::apply(&tun, b, p.as_ref())).await {
+            Ok(Ok(n)) => Arc::new(std::sync::Mutex::new(n)),
+            r => {
+                stop.cancel();
+                let _ = task.await;
+                let e = match r {
+                    Ok(Err(e)) => anyhow::Error::new(e),
+                    Err(e) => anyhow::anyhow!("{e}"),
+                    Ok(Ok(_)) => unreachable!(),
+                };
+                return Err(e.context("tidak bisa mengatur rute VPN"));
+            }
+        }
+    };
+    #[cfg(target_os = "linux")]
     let _ = &bypass;
 
     let mut last = phys.as_ref().map(PhysIface::key);
@@ -194,9 +228,21 @@ pub async fn run(
         let now = SystemTime::now();
         let gap = now.duration_since(wall).unwrap_or_default();
         wall = now;
-        // Only Windows can tell the physical interface apart while the TUN is up.
-        #[cfg(windows)]
+        // Windows and macOS can tell the physical interface apart while the TUN is up.
+        #[cfg(any(windows, target_os = "macos"))]
         {
+            // macOS republishes DNS (DHCP renewal...): keep it pointed into the VPN.
+            #[cfg(target_os = "macos")]
+            let p = {
+                let n = net.clone();
+                tokio::task::spawn_blocking(move || {
+                    n.lock().unwrap_or_else(|e| e.into_inner()).refresh_dns();
+                    PhysIface::detect()
+                })
+                .await
+                .unwrap_or(None)
+            };
+            #[cfg(windows)]
             let p = tokio::task::spawn_blocking(PhysIface::detect).await.unwrap_or(None);
             let key = p.as_ref().map(PhysIface::key);
             if key != last {
@@ -205,7 +251,13 @@ pub async fn run(
                     None => tracing::warn!("jaringan fisik hilang"),
                 }
                 last = key;
+                #[cfg(windows)]
                 net.network_changed(p.as_ref());
+                #[cfg(target_os = "macos")]
+                {
+                    let (n, p) = (net.clone(), p.clone());
+                    let _ = tokio::task::spawn_blocking(move || n.lock().unwrap_or_else(|e| e.into_inner()).network_changed(p.as_ref())).await;
+                }
                 on_event(NetEvent::Changed(p));
                 continue;
             }
@@ -217,11 +269,9 @@ pub async fn run(
     };
     #[cfg(windows)]
     drop(net);
+    // Last reference: routes and DNS are put back here.
     #[cfg(target_os = "macos")]
-    {
-        let gateway = phys.as_ref().and_then(|p| p.gateway);
-        let _ = tokio::task::spawn_blocking(move || crate::macnet::after_tun(gateway, &bypass)).await;
-    }
+    let _ = tokio::task::spawn_blocking(move || drop(net)).await;
     let _ = &mut last;
     result?;
     tracing::info!("TUN mode stopped, network settings restored");

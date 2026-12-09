@@ -52,7 +52,7 @@ pub struct Status {
     connected_since: Mutex<Option<Instant>>,
     pub counters: Arc<Counters>,
     /// Whether the live connection hides the server name from the network (ECH).
-    pub ech: Arc<std::sync::atomic::AtomicBool>,
+    pub ech: Arc<crate::tunnel::EchView>,
 }
 
 impl Status {
@@ -195,6 +195,8 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, stop: CancellationToken) ->
 {}", errs.join("
 ")))?;
     let tunnel = Arc::new(Tunnel::new(ep, status.counters.clone(), status.ech.clone()));
+    // ECH that did not get through is tried again in the background.
+    tokio::spawn(tunnel.clone().ech_upgrade_loop(stop.child_token()));
 
     // Without fallback the first connection must succeed (no silent direct traffic).
     if !cfg.fallback_direct {

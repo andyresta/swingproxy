@@ -5,6 +5,12 @@
 //! worked. When the server publishes an ECH key (Cloudflare does), the TLS
 //! handshake hides the server name: the network only sees the public name
 //! from the key (e.g. `cloudflare-ech.com`).
+//!
+//! When ECH does not get through (a network that blocks it, a hiccup, keys
+//! rotated) the tunnel connects without it, so it keeps working, and tries ECH
+//! again later: reconnects skip it for a while (1 min, doubling up to 10 min),
+//! and in the background a new ECH connection is made; once it works, new
+//! streams use it and the old connection closes when its streams are done.
 
 use crate::direct::DirectNet;
 use crate::doh;
@@ -12,8 +18,8 @@ use crate::link::Endpoint;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 use swingproxy_protocol::ws::{spawn_mux, ws_config};
 use swingproxy_protocol::{Addr, Counters, Mux, MuxStream, PROTOCOL_VERSION, Role, UdpSession, VERSION_HEADER};
 use tokio::sync::Mutex;
@@ -22,11 +28,79 @@ use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_util::sync::CancellationToken;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Shorter, so that a network blocking ECH still leaves time to retry without it.
 const ECH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+/// First pause before ECH is tried again after it failed; doubles up to the max.
+const ECH_RETRY_MIN: Duration = Duration::from_secs(60);
+const ECH_RETRY_MAX: Duration = Duration::from_secs(600);
+/// How often the background task checks whether ECH can be tried again.
+const ECH_UPGRADE_CHECK: Duration = Duration::from_secs(15);
+/// The connection replaced by an ECH one is closed once its streams are done,
+/// or after this long at the latest.
+const DRAIN_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// What the network can see of the server name on the live connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchState {
+    /// Visible: the server offers no ECH (or its key is unknown).
+    Off,
+    /// Hidden by ECH.
+    Hidden,
+    /// Visible for now: ECH did not get through and is tried again automatically.
+    Retrying,
+}
+
+/// [`EchState`] shared with the UI.
+#[derive(Debug, Default)]
+pub struct EchView(AtomicU8);
+
+impl EchView {
+    pub fn get(&self) -> EchState {
+        match self.0.load(Ordering::Relaxed) {
+            1 => EchState::Hidden,
+            2 => EchState::Retrying,
+            _ => EchState::Off,
+        }
+    }
+
+    fn set(&self, s: EchState) {
+        let v = match s {
+            EchState::Off => 0,
+            EchState::Hidden => 1,
+            EchState::Retrying => 2,
+        };
+        self.0.store(v, Ordering::Relaxed);
+    }
+}
+
+/// When ECH may be tried again after it failed (exponential backoff).
+#[derive(Debug, Default)]
+struct EchRetry {
+    not_before: Option<Instant>,
+    backoff: Duration,
+}
+
+impl EchRetry {
+    fn allowed(&self, now: Instant) -> bool {
+        self.not_before.is_none_or(|t| now >= t)
+    }
+
+    /// ECH failed (a plain connection worked): wait longer each time.
+    fn failed(&mut self, now: Instant) -> Duration {
+        self.backoff = if self.backoff.is_zero() { ECH_RETRY_MIN } else { (self.backoff * 2).min(ECH_RETRY_MAX) };
+        self.not_before = Some(now + self.backoff);
+        self.backoff
+    }
+
+    fn reset(&mut self) {
+        *self = EchRetry::default();
+    }
+}
+
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
 pub struct Tunnel {
@@ -45,11 +119,12 @@ pub struct Tunnel {
     direct: std::sync::Mutex<DirectNet>,
     /// The server's ECHConfigList, when it offers Encrypted Client Hello.
     ech: std::sync::Mutex<Option<Vec<u8>>>,
-    /// ECH failed on this network but a plain handshake worked: stop trying it
-    /// until the next fresh lookup (keeps quick reconnects quick).
-    skip_ech: AtomicBool,
-    /// Whether the live connection hides the server name (ECH accepted).
-    ech_active: Arc<AtomicBool>,
+    /// ECH failed but a plain handshake worked: when to try it again.
+    ech_retry: std::sync::Mutex<EchRetry>,
+    /// Address of the live connection (where an ECH upgrade connects to).
+    live_addr: std::sync::Mutex<Option<SocketAddr>>,
+    /// Whether the live connection hides the server name (shown in the UI).
+    ech_view: Arc<EchView>,
 }
 
 fn roots() -> rustls::RootCertStore {
@@ -172,8 +247,8 @@ async fn system_lookup(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
 }
 
 impl Tunnel {
-    /// `ech_active` is updated with whether the live connection hides the server name.
-    pub fn new(ep: Endpoint, counters: Arc<Counters>, ech_active: Arc<AtomicBool>) -> Tunnel {
+    /// `ech_view` is updated with whether the live connection hides the server name.
+    pub fn new(ep: Endpoint, counters: Arc<Counters>, ech_view: Arc<EchView>) -> Tunnel {
         let tls = ep.tls.then(tls_connector);
         Tunnel {
             ep,
@@ -185,8 +260,9 @@ impl Tunnel {
             tls,
             direct: std::sync::Mutex::new(DirectNet::plain()),
             ech: std::sync::Mutex::new(None),
-            skip_ech: AtomicBool::new(false),
-            ech_active,
+            ech_retry: std::sync::Mutex::new(EchRetry::default()),
+            live_addr: std::sync::Mutex::new(None),
+            ech_view,
         }
     }
 
@@ -203,6 +279,8 @@ impl Tunnel {
     /// How to open sockets around the tunnel (the physical interface while the TUN is up).
     pub fn set_direct(&self, d: DirectNet) {
         *self.direct.lock().unwrap() = d;
+        // Another network: it may well let ECH through.
+        self.ech_retry.lock().unwrap().reset();
     }
 
     fn direct(&self) -> DirectNet {
@@ -222,7 +300,6 @@ impl Tunnel {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(vec![SocketAddr::new(ip, port)]);
         }
-        self.skip_ech.store(false, Ordering::Release);
         let ips = match doh::lookup(&self.direct(), host).await {
             Ok(a) => {
                 tracing::info!(ech = a.ech.is_some(), "alamat server didapat lewat DNS terenkripsi (DoH)");
@@ -274,10 +351,75 @@ impl Tunnel {
         {
             return Ok(m.clone());
         }
-        let m = self.connect().await?;
+        let (m, addr, hidden) = self.connect().await?;
         *cur = Some(m.clone());
         *self.live.lock().unwrap() = Some(m.clone());
+        *self.live_addr.lock().unwrap() = Some(addr);
+        self.show_ech(hidden);
         Ok(m)
+    }
+
+    fn show_ech(&self, hidden: bool) {
+        let state = if hidden {
+            EchState::Hidden
+        } else if self.ep.tls && self.ech.lock().unwrap().is_some() {
+            EchState::Retrying
+        } else {
+            EchState::Off
+        };
+        self.ech_view.set(state);
+    }
+
+    /// Runs until `stop`: while the live connection shows the server name
+    /// although the server offers ECH, tries to replace it with an ECH one.
+    pub async fn ech_upgrade_loop(self: Arc<Self>, stop: CancellationToken) {
+        let mut tick = tokio::time::interval(ECH_UPGRADE_CHECK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = tick.tick() => {}
+            }
+            self.try_upgrade_ech().await;
+        }
+    }
+
+    async fn try_upgrade_ech(&self) {
+        if self.ech_view.get() != EchState::Retrying || !self.ech_retry.lock().unwrap().allowed(Instant::now()) {
+            return;
+        }
+        // No live connection: the next reconnect tries ECH itself.
+        if self.try_current().is_none() {
+            return;
+        }
+        let key = self.ech.lock().unwrap().clone();
+        let addr = *self.live_addr.lock().unwrap();
+        let (Some(key), Some(addr)) = (key, addr) else { return };
+        tracing::info!("mencoba menyambung lagi dengan ECH (nama domain disembunyikan)");
+        let fresh = match self.try_ech(addr, &key).await {
+            Ok(m) => m,
+            Err(e) => {
+                let wait = self.ech_retry.lock().unwrap().failed(Instant::now());
+                tracing::info!("ECH masih belum bisa ({e}), dicoba lagi dalam {} detik", wait.as_secs());
+                return;
+            }
+        };
+        let mut cur = self.current.lock().await;
+        match cur.take() {
+            Some(old) if !old.is_closed() => {
+                *cur = Some(fresh.clone());
+                *self.live.lock().unwrap() = Some(fresh);
+                self.ech_retry.lock().unwrap().reset();
+                self.show_ech(true);
+                tracing::info!("beralih ke koneksi ECH: nama domain kembali tersembunyi");
+                tokio::spawn(drain(old));
+            }
+            // Closed or replaced meanwhile (network change, disconnect): leave it to the reconnect.
+            other => {
+                *cur = other;
+                fresh.close();
+            }
+        }
     }
 
     /// The live connection if there is one, without connecting.
@@ -312,11 +454,11 @@ impl Tunnel {
     }
 
     /// Tries each server address until one completes the handshake.
-    async fn connect(&self) -> io::Result<Mux> {
+    async fn connect(&self) -> io::Result<(Mux, SocketAddr, bool)> {
         let mut last = io::Error::other("tidak ada alamat server");
         for addr in self.resolve().await? {
             match self.connect_to(addr).await {
-                Ok(m) => return Ok(m),
+                Ok((m, hidden)) => return Ok((m, addr, hidden)),
                 Err(e) if is_rejected(&e) => return Err(e),
                 Err(e) => {
                     tracing::debug!(%addr, "connect failed: {e}");
@@ -327,36 +469,57 @@ impl Tunnel {
         Err(last)
     }
 
-    /// With ECH when the server offers it; without it if ECH does not get through.
-    async fn connect_to(&self, addr: SocketAddr) -> io::Result<Mux> {
-        let ech = if self.ep.tls && !self.skip_ech.load(Ordering::Acquire) { self.ech.lock().unwrap().clone() } else { None };
+    /// With ECH when the server offers it; without it if ECH does not get
+    /// through (then ECH is skipped for a while, see [`EchRetry`]).
+    /// Returns whether the server name is hidden.
+    async fn connect_to(&self, addr: SocketAddr) -> io::Result<(Mux, bool)> {
+        let allowed = self.ech_retry.lock().unwrap().allowed(Instant::now());
+        let ech = if self.ep.tls && allowed { self.ech.lock().unwrap().clone() } else { None };
         let Some(key) = ech else {
             return self.handshake(addr, None).await;
         };
-        match self.handshake(addr, Some(&key)).await {
-            Ok(m) => return Ok(m),
-            Err(e) if is_rejected(&e) => return Err(e),
-            Err(e) if is_ech_rejected(&e) => {
-                // The server rotated its keys: fetch the current one once.
-                if let Ok(a) = doh::lookup(&self.direct(), &self.ep.host).await
-                    && let Some(fresh) = a.ech.clone()
-                    && fresh != key
-                {
-                    doh::remember(&self.ep.host, &a);
-                    self.set_ech(Some(fresh.clone()));
-                    match self.handshake(addr, Some(&fresh)).await {
-                        Ok(m) => return Ok(m),
-                        Err(e) if is_rejected(&e) => return Err(e),
-                        Err(e) => tracing::warn!("ECH: {e}"),
-                    }
-                }
-                tracing::warn!("ECH ditolak server, menyambung tanpa ECH (nama domain terlihat oleh jaringan)");
+        match self.try_ech(addr, &key).await {
+            Ok(m) => {
+                self.ech_retry.lock().unwrap().reset();
+                return Ok((m, true));
             }
+            Err(e) if is_rejected(&e) => return Err(e),
             Err(e) => tracing::warn!("koneksi dengan ECH gagal ({e}), mencoba tanpa ECH (nama domain terlihat oleh jaringan)"),
         }
-        let m = self.handshake(addr, None).await?;
-        self.skip_ech.store(true, Ordering::Release);
-        Ok(m)
+        let plain = self.handshake(addr, None).await?;
+        // Only now: if the plain handshake failed too, the network was the problem, not ECH.
+        let wait = self.ech_retry.lock().unwrap().failed(Instant::now());
+        tracing::info!("ECH dicoba lagi otomatis dalam {} detik", wait.as_secs());
+        Ok(plain)
+    }
+
+    /// One connection with ECH; if the server rejects the key (rotated),
+    /// fetches the current one and tries once more.
+    async fn try_ech(&self, addr: SocketAddr, key: &[u8]) -> io::Result<Mux> {
+        let e = match self.handshake(addr, Some(key)).await {
+            Ok((m, true)) => return Ok(m),
+            Ok((m, false)) => {
+                m.close();
+                return Err(io::Error::other("server tidak memakai ECH"));
+            }
+            Err(e) => e,
+        };
+        if !is_ech_rejected(&e) {
+            return Err(e);
+        }
+        let a = doh::lookup(&self.direct(), &self.ep.host).await.map_err(|_| io::Error::other(EchRejected))?;
+        let Some(fresh) = a.ech.clone().filter(|f| f != key) else {
+            return Err(io::Error::other(EchRejected));
+        };
+        doh::remember(&self.ep.host, &a);
+        self.set_ech(Some(fresh.clone()));
+        match self.handshake(addr, Some(&fresh)).await? {
+            (m, true) => Ok(m),
+            (m, false) => {
+                m.close();
+                Err(io::Error::other("server tidak memakai ECH"))
+            }
+        }
     }
 
     fn request(&self) -> io::Result<Request> {
@@ -372,7 +535,7 @@ impl Tunnel {
     }
 
     /// TCP + (TLS, with ECH when `ech` is given) + WebSocket to one address.
-    async fn handshake(&self, addr: SocketAddr, ech: Option<&[u8]>) -> io::Result<Mux> {
+    async fn handshake(&self, addr: SocketAddr, ech: Option<&[u8]>) -> io::Result<(Mux, bool)> {
         // In TUN mode pinned to the physical interface: never loops into the TUN,
         // even before the bypass routes follow a network change.
         let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, self.direct().tcp(&Addr::Socket(addr))).await {
@@ -403,8 +566,76 @@ impl Tunnel {
         let (mux, hidden) = tokio::time::timeout(limit, fut)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handshake dengan server timeout"))??;
-        self.ech_active.store(hidden, Ordering::Release);
         tracing::info!(server = %self.ep.display(), %addr, ech = hidden, "tunnel connected");
-        Ok(mux)
+        Ok((mux, hidden))
+    }
+}
+
+/// Closes a replaced connection once its streams are done (or after
+/// [`DRAIN_MAX`]), so nothing in progress is cut off.
+async fn drain(old: Mux) {
+    let deadline = Instant::now() + DRAIN_MAX;
+    while !old.is_closed() && old.stream_count() > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    old.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ech_retry_backs_off_then_resets() {
+        let t0 = Instant::now();
+        let mut r = EchRetry::default();
+        assert!(r.allowed(t0));
+        assert_eq!(r.failed(t0), Duration::from_secs(60));
+        assert!(!r.allowed(t0 + Duration::from_secs(59)));
+        assert!(r.allowed(t0 + Duration::from_secs(60)));
+        assert_eq!(r.failed(t0), Duration::from_secs(120));
+        assert_eq!(r.failed(t0), Duration::from_secs(240));
+        assert_eq!(r.failed(t0), Duration::from_secs(480));
+        assert_eq!(r.failed(t0), Duration::from_secs(600), "capped");
+        assert_eq!(r.failed(t0), Duration::from_secs(600));
+        r.reset();
+        assert!(r.allowed(t0));
+        assert_eq!(r.failed(t0), Duration::from_secs(60), "starts over after a success");
+    }
+
+    /// Live: ECH fails (unusable key), the tunnel connects without it, then
+    /// the background upgrade switches to an ECH connection and closes the old one.
+    /// `SWINGPRO_TEST_LINK=https://... cargo test -p swingproxy-core ech_fallback -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn ech_fallback_then_upgrade() {
+        let Ok(link) = std::env::var("SWINGPRO_TEST_LINK") else { return };
+        let view = Arc::new(EchView::default());
+        let t = Tunnel::new(Endpoint::parse(&link).unwrap(), Arc::new(Counters::default()), view.clone());
+        t.resolve().await.unwrap();
+        let good = t.ech.lock().unwrap().clone().expect("the server offers ECH");
+        t.set_pinned(true); // keep the key below (no new lookup)
+        t.set_ech(Some(vec![0, 4, 1, 2, 3, 4]));
+        let first = t.mux().await.unwrap();
+        assert_eq!(view.get(), EchState::Retrying);
+        assert!(!t.ech_retry.lock().unwrap().allowed(Instant::now()), "ECH skipped for a while");
+
+        t.set_ech(Some(good));
+        t.ech_retry.lock().unwrap().reset();
+        t.try_upgrade_ech().await;
+        assert_eq!(view.get(), EchState::Hidden);
+        assert!(t.try_current().is_some_and(|m| !m.is_closed()));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(first.is_closed(), "the replaced connection had no streams: closed");
+    }
+
+    #[test]
+    fn ech_view_round_trip() {
+        let v = EchView::default();
+        assert_eq!(v.get(), EchState::Off);
+        for s in [EchState::Hidden, EchState::Retrying, EchState::Off] {
+            v.set(s);
+            assert_eq!(v.get(), s);
+        }
     }
 }
