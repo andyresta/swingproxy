@@ -2,18 +2,22 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod logbuf;
+mod single;
 mod theme;
+mod tray;
 mod widgets;
 
 use eframe::egui::{self, Align, Layout, RichText};
 use logbuf::LogBuffer;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swingproxy_core::config::default_config_path;
 use swingproxy_core::{ClientConfig, Endpoint, Engine, Mode, Phase, Rules, SplitMode};
 use theme::Pal;
+use tray::{Cmd, Tray};
 
 #[derive(PartialEq)]
 enum Page {
@@ -36,6 +40,12 @@ struct App {
     rules_text: String,
     /// Height of the home page info card (for bottom alignment).
     card_h: f32,
+    /// None if the desktop has no tray: closing the window then quits.
+    tray: Option<Tray>,
+    /// From the tray menu and from later launches of the app.
+    cmds: Receiver<Cmd>,
+    /// Closing for real (Keluar, relaunch as Administrator), not to the tray.
+    quitting: bool,
 }
 
 #[derive(Default)]
@@ -87,7 +97,15 @@ fn rule_count(text: &str) -> usize {
 }
 
 impl App {
-    fn new(engine: Arc<Mutex<Engine>>, cfg: ClientConfig, cfg_path: PathBuf, logs: LogBuffer, autoconnect: bool) -> App {
+    fn new(
+        engine: Arc<Mutex<Engine>>,
+        cfg: ClientConfig,
+        cfg_path: PathBuf,
+        logs: LogBuffer,
+        autoconnect: bool,
+        tray: Option<Tray>,
+        cmds: Receiver<Cmd>,
+    ) -> App {
         let rules_text = cfg.split_rules.join("\n");
         let mut app = App {
             engine,
@@ -101,6 +119,9 @@ impl App {
             rate: RateMeter::default(),
             rules_text,
             card_h: 0.0,
+            tray,
+            cmds,
+            quitting: false,
         };
         if autoconnect && !app.cfg.link.trim().is_empty() {
             app.connect();
@@ -154,13 +175,56 @@ impl App {
         let _ = self.cfg.save(&self.cfg_path);
         let cfg = self.cfg_path.to_string_lossy().into_owned();
         match swingproxy_core::privilege::relaunch_elevated(&["--autoconnect", "--config", &cfg]) {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ok(()) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Err(e) => self.notice = Some(e.to_string()),
         }
     }
 
     fn needs_admin(&self) -> bool {
         self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated()
+    }
+
+    // ------------------------------------------------------------ tray
+
+    fn show_window(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Connect / disconnect from the tray menu. Anything that needs the user
+    /// (no link yet, Administrator needed, invalid settings) opens the window.
+    fn tray_toggle(&mut self, ctx: &egui::Context) {
+        let (phase, busy) = {
+            let e = self.engine.lock().unwrap();
+            (e.status().phase(), e.is_busy())
+        };
+        if matches!(phase, Phase::Stopping) {
+            return;
+        }
+        if busy {
+            self.disconnect();
+        } else if self.needs_admin() {
+            self.page = Page::Home;
+            Self::show_window(ctx);
+        } else {
+            self.connect();
+            if self.notice.is_some() {
+                Self::show_window(ctx);
+            }
+        }
+    }
+
+    /// Save only this switch, so half-edited settings stay unsaved.
+    fn save_close_to_tray(&mut self) {
+        let mut on_disk = ClientConfig::load(&self.cfg_path).unwrap_or_else(|_| self.cfg.clone());
+        on_disk.close_to_tray = self.cfg.close_to_tray;
+        if let Err(e) = on_disk.save(&self.cfg_path) {
+            self.notice = Some(format!("Gagal menyimpan pengaturan: {e}"));
+        }
     }
 
     fn admin_banner(&mut self, ui: &mut egui::Ui, p: &Pal) {
@@ -357,6 +421,18 @@ impl App {
                 });
             });
 
+            widgets::section_title(ui, p, "Aplikasi");
+            widgets::card(ui, p, |ui| {
+                let desc = if self.tray.is_some() {
+                    "Tutup jendela = SwingPRO pindah ke tray dan koneksi tetap jalan. Keluar lewat menu tray."
+                } else {
+                    "Desktop ini tidak punya system tray, jadi menutup jendela akan keluar dari SwingPRO."
+                };
+                if widgets::switch_row(ui, p, &mut self.cfg.close_to_tray, "Tetap jalan di tray saat ditutup", desc) {
+                    self.save_close_to_tray();
+                }
+            });
+
             widgets::section_title(ui, p, "Log");
             widgets::card(ui, p, |ui| {
                 widgets::switch_row(ui, p, &mut self.show_logs, "Tampilkan log", "Untuk mencari tahu kalau ada masalah.");
@@ -454,16 +530,47 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs even while the window is hidden in the tray.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(cmd) = self.cmds.try_recv() {
+            match cmd {
+                Cmd::Show => Self::show_window(ctx),
+                Cmd::Toggle => self.tray_toggle(ctx),
+                Cmd::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.cfg.close_to_tray
+            && self.tray.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        let (phase, busy) = {
+            let e = self.engine.lock().unwrap();
+            (e.status().phase(), e.is_busy())
+        };
+        if let Some(tray) = &mut self.tray {
+            tray.update(&phase, busy);
+        }
+        if busy {
+            // Keep stats, state and the tray fresh while something is happening.
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let (status, busy) = {
             let e = self.engine.lock().unwrap();
             (e.status(), e.is_busy())
         };
         let phase = status.phase();
-        if busy {
-            // Keep stats and state fresh while something is happening.
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
-        }
         let p = theme::current(ui.ctx());
 
         egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
@@ -477,27 +584,7 @@ impl eframe::App for App {
 }
 
 fn icon() -> egui::IconData {
-    let n = 64u32;
-    let mut rgba = Vec::with_capacity((n * n * 4) as usize);
-    let c = (n as f32 - 1.0) / 2.0;
-    for y in 0..n {
-        for x in 0..n {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            let px = if d <= 31.0 {
-                if (17.0..=23.0).contains(&d) && (y as f32) < c + 6.0 {
-                    [255, 255, 255, 255] // arc
-                } else if d <= 6.0 {
-                    [255, 255, 255, 255] // dot
-                } else {
-                    [79, 70, 229, 255] // indigo disc
-                }
-            } else {
-                [0, 0, 0, 0]
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    egui::IconData { rgba, width: n, height: n }
+    egui::IconData { rgba: tray::logo_rgba(64, [79, 70, 229]), width: 64, height: 64 }
 }
 
 fn main() -> eframe::Result {
@@ -520,6 +607,16 @@ fn main() -> eframe::Result {
         .with_target(false)
         .with_writer(logs.clone())
         .init();
+    // A second launch only brings the running SwingPRO back. Checked before
+    // cleanup_stale(): those "stale" routes may be the running one's VPN. After a
+    // relaunch as Administrator the old process may still be exiting.
+    let wait = if autoconnect { Duration::from_secs(8) } else { Duration::ZERO };
+    let instance = match single::acquire(wait) {
+        single::Instance::Other => return Ok(()),
+        single::Instance::First(l) => Some(l),
+        single::Instance::Unknown => None,
+    };
+
     // VPN mode runs netsh/route: keep their cmd windows from popping up.
     swingproxy_core::console::hide_child_consoles();
     // Routes left behind if SwingPRO crashed or was killed last time.
@@ -544,7 +641,19 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
-            Ok(Box::new(App::new(e2, cfg, cfg_path, logs, autoconnect)))
+            let (tx, rx) = mpsc::channel();
+            if let Some(l) = instance {
+                single::serve(l, tx.clone(), cc.egui_ctx.clone());
+            }
+            // Created here: macOS wants the event loop already running.
+            let tray = match Tray::new(&cc.egui_ctx, tx) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    tracing::warn!("system tray unavailable: {e}");
+                    None
+                }
+            };
+            Ok(Box::new(App::new(e2, cfg, cfg_path, logs, autoconnect, tray, rx)))
         }),
     );
     // Window closed: disconnect and restore network settings before exiting.

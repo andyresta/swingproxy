@@ -16,6 +16,9 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "defa
 tokio = { version = "1", features = ["rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# System tray. On Linux the KSNI backend talks D-Bus directly: no GTK or
+# libappindicator needed at build or run time.
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [build-dependencies]
 winresource = "0.1"
