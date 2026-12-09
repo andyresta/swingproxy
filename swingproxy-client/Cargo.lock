@@ -3873,6 +3873,7 @@ dependencies = [
  "serde",
  "socket2",
  "swingproxy-protocol",
+ "system-configuration",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

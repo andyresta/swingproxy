@@ -29,8 +29,8 @@ pub struct PhysIface {
 }
 
 impl PhysIface {
-    /// The current default interface (never the TUN on Windows; elsewhere
-    /// call it before the TUN is up).
+    /// The current default interface (never the TUN on Windows and macOS;
+    /// on Linux call it before the TUN is up).
     pub fn detect() -> Option<PhysIface> {
         #[cfg(windows)]
         let i = {
@@ -42,7 +42,21 @@ impl PhysIface {
             let IpAddr::V4(gw4) = gw else { return None };
             (i, Some(gw4))
         };
-        #[cfg(not(windows))]
+        // macOS: the TUN's routes are /1 too (macnet), so the default route is
+        // the real network, TUN up or not.
+        #[cfg(target_os = "macos")]
+        let i = match crate::macnet::default_route() {
+            Some((name, gw4)) => (netdev::get_interfaces().into_iter().find(|i| i.name == name)?, gw4),
+            None => {
+                let i = netdev::get_default_interface().ok()?;
+                if i.ipv4.iter().any(|n| n.addr() == crate::macnet::TUN_IP) {
+                    return None;
+                }
+                let gw4 = i.gateway.as_ref().and_then(|g| g.ipv4.first().copied());
+                (i, gw4)
+            }
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
         let i = {
             let i = netdev::get_default_interface().ok()?;
             let gw4 = i.gateway.as_ref().and_then(|g| g.ipv4.first().copied());
