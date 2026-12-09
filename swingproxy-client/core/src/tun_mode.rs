@@ -67,6 +67,11 @@ pub fn cleanup_stale() {
     if crate::privilege::is_elevated() {
         crate::winnet::cleanup_stale();
     }
+    // A default route into a TUN that is gone: the Mac has no internet.
+    #[cfg(target_os = "macos")]
+    if crate::privilege::is_elevated() {
+        crate::macnet::repair_default_route(None);
+    }
 }
 
 /// `ip/len` with the host bits cleared (the OS refuses routes with them set).
@@ -135,7 +140,11 @@ pub async fn run(
     }
 
     tracing::info!("starting full VPN (TUN) mode");
-    let mut task = tokio::spawn(tun2proxy::general_run_async(args, tun2proxy::DEFAULT_MTU, false, stop.clone()));
+    // macOS utun puts a 4-byte header before every packet. Without telling
+    // tun2proxy, each packet is parsed with the header as IP and dropped:
+    // connected, but nothing ever gets through (0 B up and down).
+    let packet_information = cfg!(target_os = "macos");
+    let mut task = tokio::spawn(tun2proxy::general_run_async(args, tun2proxy::DEFAULT_MTU, packet_information, stop.clone()));
 
     #[cfg(windows)]
     let mut net = {
@@ -208,6 +217,11 @@ pub async fn run(
     };
     #[cfg(windows)]
     drop(net);
+    #[cfg(target_os = "macos")]
+    {
+        let gateway = phys.as_ref().and_then(|p| p.gateway);
+        let _ = tokio::task::spawn_blocking(move || crate::macnet::after_tun(gateway, &bypass)).await;
+    }
     let _ = &mut last;
     result?;
     tracing::info!("TUN mode stopped, network settings restored");

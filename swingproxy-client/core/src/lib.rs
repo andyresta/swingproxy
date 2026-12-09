@@ -7,6 +7,8 @@ pub mod doh;
 pub mod engine;
 pub mod inbound;
 pub mod link;
+#[cfg(any(target_os = "macos", test))]
+pub mod macnet;
 pub mod privilege;
 pub mod router;
 pub mod rules;
