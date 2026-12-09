@@ -46,6 +46,9 @@ struct App {
     cmds: Receiver<Cmd>,
     /// Closing for real (Keluar, relaunch as Administrator), not to the tray.
     quitting: bool,
+    /// macOS / Linux: answer of the password dialog (it runs on its own thread).
+    #[cfg(unix)]
+    elevating: Option<Receiver<Result<(), String>>>,
 }
 
 #[derive(Default)]
@@ -122,6 +125,8 @@ impl App {
             tray,
             cmds,
             quitting: false,
+            #[cfg(unix)]
+            elevating: None,
         };
         if autoconnect && !app.cfg.link.trim().is_empty() {
             app.connect();
@@ -183,6 +188,46 @@ impl App {
         }
     }
 
+    /// macOS (osascript) and Linux (pkexec) ask for the password in their own
+    /// dialog; waiting for it here would freeze the window, so it runs on a
+    /// thread (see `elevation_done`).
+    #[cfg(unix)]
+    fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
+        if self.elevating.is_some() {
+            return;
+        }
+        let _ = self.cfg.save(&self.cfg_path);
+        let cfg = self.cfg_path.to_string_lossy().into_owned();
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = swingproxy_core::privilege::relaunch_elevated(&["--autoconnect", "--config", &cfg]).map_err(|e| e.to_string());
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.notice = None;
+        self.elevating = Some(rx);
+    }
+
+    /// The password dialog was answered: quit (the root SwingPRO takes over) or explain.
+    #[cfg(unix)]
+    fn elevation_done(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.elevating else { return };
+        match rx.try_recv() {
+            Ok(Ok(())) => {
+                self.elevating = None;
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Ok(Err(e)) => {
+                self.elevating = None;
+                self.notice = Some(e);
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => self.elevating = None,
+        }
+    }
+
     fn needs_admin(&self) -> bool {
         self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated()
     }
@@ -231,13 +276,15 @@ impl App {
         widgets::banner(ui, p.warn, |ui| {
             ui.label(RichText::new("Mode VPN penuh butuh hak Administrator").strong().color(p.warn));
             ui.label(RichText::new(swingproxy_core::privilege::elevation_hint()).small());
-            #[cfg(windows)]
-            {
-                ui.add_space(4.0);
-                if ui.button("Jalankan sebagai Administrator").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.relaunch_as_admin(&ctx);
-                }
+            ui.add_space(4.0);
+            #[cfg(unix)]
+            let waiting = self.elevating.is_some();
+            #[cfg(not(unix))]
+            let waiting = false;
+            let label = if waiting { "Menunggu password..." } else { "Jalankan sebagai Administrator" };
+            if ui.add_enabled(!waiting, egui::Button::new(RichText::new(label).small())).clicked() {
+                let ctx = ui.ctx().clone();
+                self.relaunch_as_admin(&ctx);
             }
         });
     }
@@ -536,6 +583,8 @@ impl App {
 impl eframe::App for App {
     /// Runs even while the window is hidden in the tray.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(unix)]
+        self.elevation_done(ctx);
         while let Ok(cmd) = self.cmds.try_recv() {
             match cmd {
                 Cmd::Show => Self::show_window(ctx),

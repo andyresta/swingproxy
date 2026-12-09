@@ -93,9 +93,10 @@ impl ClientConfig {
 
     pub fn save(&self, path: &std::path::Path) -> Result<()> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            crate::privilege::create_user_dir(dir)?;
         }
         std::fs::write(path, toml::to_string_pretty(self)?)?;
+        crate::privilege::give_to_user(path);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

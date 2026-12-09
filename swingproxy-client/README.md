@@ -175,7 +175,15 @@ Cara kerjanya sama dengan Windows: SwingPRO mengatur rute dan DNS sendiri, tanpa
 
 ### macOS / Linux
 
-Jalankan dengan root, misalnya `sudo ./swingpro`. Di Linux, ikon tray memakai StatusNotifierItem
+macOS (sejak 0.2.6): buka SwingPRO seperti aplikasi biasa. Saat mode VPN penuh dipilih, klik
+**Jalankan sebagai Administrator**, lalu macOS menampilkan dialog password. SwingPRO dibuka ulang
+dengan hak administrator dan langsung menyambung, tanpa Terminal. Config dan file lain tetap milik
+akun Anda. Dari Terminal, `sudo` tetap bisa dipakai.
+
+Linux (sejak 0.2.6): sama, tombol **Jalankan sebagai Administrator** memakai `pkexec`, sehingga
+desktop (GNOME, KDE, XFCE, ...) menampilkan dialog password. Tanpa pkexec/polkit, jalankan dengan
+root, misalnya `sudo ./swingpro`. Ikon tray bisa tidak muncul saat berjalan sebagai root (bus D-Bus
+milik user); jendela tetap jalan. Di Linux, ikon tray memakai StatusNotifierItem
 (D-Bus): langsung tampil di KDE, XFCE, Cinnamon, dan GNOME bawaan Ubuntu. GNOME polos butuh ekstensi
 *AppIndicator and KStatusNotifierItem Support*. Tanpa tray, menutup jendela akan keluar seperti biasa.
 

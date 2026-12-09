@@ -13,7 +13,12 @@ const HELLO: &[u8] = b"swingpro:show\n";
 
 /// Per user, so two accounts on one machine don't find each other.
 fn addr() -> SocketAddr {
-    let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
+    // As root (password prompt or sudo) still the user's port: the relaunch
+    // keeps USER, sudo sets SUDO_USER.
+    let user = std::env::var("SUDO_USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
     let h = user.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     SocketAddr::from((Ipv4Addr::LOCALHOST, 47_100 + (h % 800) as u16))
 }
