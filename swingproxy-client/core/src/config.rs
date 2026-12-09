@@ -42,6 +42,10 @@ pub struct ClientConfig {
     /// Domains / IPs with wildcards and CIDR, see `rules.rs`.
     #[serde(default)]
     pub split_rules: Vec<String>,
+    /// Desktop app: closing the window hides it to the system tray and the
+    /// connection keeps running. Off = closing the window quits.
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
 }
 
 fn default_true() -> bool {
@@ -54,7 +58,7 @@ fn default_listen() -> String {
 
 impl Default for ClientConfig {
     fn default() -> Self {
-        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new() }
+        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(), close_to_tray: true }
     }
 }
 

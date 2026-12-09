@@ -33,6 +33,21 @@ Hasil build ada di `target\release\swingpro.exe` dan `target\release\swingpro-cl
 
 Tema terang/gelap otomatis mengikuti pengaturan sistem.
 
+### Tray (sejak 0.2.5)
+
+Menutup jendela (X) tidak mematikan SwingPRO: jendelanya disembunyikan ke system tray
+(Windows: area notifikasi, macOS: menu bar, Linux: tray panel) dan koneksi tetap jalan.
+
+- Klik kiri ikon tray (Windows/Linux) membuka jendela lagi. Di macOS, ikonnya membuka menu.
+- Menu tray: **Buka SwingPRO**, **Sambungkan / Putuskan**, **Keluar**. Hanya **Keluar** yang
+  memutus VPN, mengembalikan setelan jaringan, lalu menutup aplikasi.
+- Warna ikon mengikuti status: ungu = terhubung, oranye = menghubungkan atau fallback ke jaringan
+  biasa, merah = gagal, abu-abu = mati.
+- Membuka SwingPRO lagi saat sudah berjalan hanya memunculkan jendela yang ada, tidak menjalankan
+  aplikasi kedua.
+- Mau menutup jendela = keluar seperti dulu? Matikan **Pengaturan → Aplikasi → Tetap jalan di tray
+  saat ditutup**.
+
 Kalau WiFi kafe memakai halaman login (*captive portal*), login dulu baru hubungkan.
 
 Untuk git dalam mode proxy:
@@ -143,8 +158,9 @@ etstate.toml`.
 
 ### macOS / Linux
 
-Jalankan dengan root, misalnya `sudo ./swingpro`. Di Linux, ikon tray belum ada, dan GNOME
-membutuhkan ekstensi AppIndicator untuk itu nanti.
+Jalankan dengan root, misalnya `sudo ./swingpro`. Di Linux, ikon tray memakai StatusNotifierItem
+(D-Bus): langsung tampil di KDE, XFCE, Cinnamon, dan GNOME bawaan Ubuntu. GNOME polos butuh ekstensi
+*AppIndicator and KStatusNotifierItem Support*. Tanpa tray, menutup jendela akan keluar seperti biasa.
 
 ## Kecepatan: buka koneksi tanpa bolak-balik ekstra (sejak 0.2.2)
 
@@ -188,9 +204,10 @@ Encrypted ClientHello**.
   (mode kecualikan dan "hanya ini") sudah dites di mode proxy.
 - ⏳ Mode VPN penuh: kode lengkap, tapi baru bisa dites dengan VPS sungguhan dan `wintun.dll`.
   Server lokal di laptop yang sama tidak bisa dipakai untuk tes ini, karena akan terjadi loop routing.
-- ⏳ macOS/Linux: kode sudah lintas platform, tapi belum di-build atau dites di OS tersebut.
-  Rencananya lewat GitHub Actions.
-- Rencana berikutnya: ikon tray, service latar belakang supaya UI tidak perlu admin, dan build otomatis.
+- ✅ macOS/Linux: di-build otomatis lewat GitHub Actions (`.dmg`, `.deb`, `.tar.gz`), tapi belum
+  dites langsung di OS tersebut.
+- ✅ Ikon tray + tutup ke tray (0.2.5).
+- Rencana berikutnya: service latar belakang supaya UI tidak perlu admin.
 
 ## Struktur kode
 
