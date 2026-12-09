@@ -42,6 +42,31 @@ t "4. normal browsing path (system DNS + TUN)"
 probe "https://example.com" https://example.com/
 probe "https://www.google.com" https://www.google.com/
 
+t "6. WhatsApp (chat vs media servers)"
+for h in web.whatsapp.com mmg.whatsapp.net static.whatsapp.net; do
+  echo "$h -> $(dscacheutil -q host -a name "$h" | awk '/^ip/{print $2}' | tr '\n' ' ')"
+done
+probe "https://web.whatsapp.com" https://web.whatsapp.com/
+probe "https://mmg.whatsapp.net (media)" https://mmg.whatsapp.net/
+probe "https://static.whatsapp.net" https://static.whatsapp.net/
+
+t "7. bigger download through the TUN (5 MB)"
+curl -sS -o /dev/null --connect-timeout 6 --max-time 40 \
+  -w 'HTTP %{http_code}  %{size_download} bytes  %{time_total}s  %{speed_download} B/s\n' \
+  'https://speed.cloudflare.com/__down?bytes=5000000' 2>&1 | head -1
+
+t "8. UDP through the TUN (not DNS): NTP to time.apple.com"
+sntp -t 5 time.apple.com 2>&1 | tail -2
+
+t "9. IPv6 (SwingPRO 0.2.6 does not capture IPv6 on macOS)"
+echo "global IPv6 addresses:"; ifconfig | awk '/inet6/ && !/fe80|::1 /{print "  " $2}' | head -5
+echo "IPv6 default route:"; route -n get -inet6 default 2>&1 | grep -E 'interface|gateway' | head -2
+probe "IPv6 https://www.google.com" -6 https://www.google.com/
+echo "AAAA for mmg.whatsapp.net via system DNS:"; dig +short +time=3 +tries=1 mmg.whatsapp.net AAAA | head -3
+
+t "10. Safari / iCloud Private Relay hint"
+scutil --proxy | grep -E 'Enable|Proxy ' | head -8
+
 t "5. loop check: TCP sockets now and after 5 s"
 a=$(netstat -an -p tcp | wc -l); sleep 5; b=$(netstat -an -p tcp | wc -l)
 echo "tcp sockets: $a -> $b"
