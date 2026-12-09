@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swingproxy_core::config::default_config_path;
-use swingproxy_core::{ClientConfig, Endpoint, Engine, Mode, Phase, Rules, SplitMode};
+use swingproxy_core::{ClientConfig, EchState, Endpoint, Engine, Mode, Phase, Rules, SplitMode};
 use theme::Pal;
 use tray::{Cmd, Tray};
 
@@ -349,8 +349,12 @@ impl App {
                 let (tx, rx) = (c.tx.load(Ordering::Relaxed), c.rx.load(Ordering::Relaxed));
                 self.rate.update(tx, rx);
                 if matches!(phase, Phase::Connected) {
-                    let hidden = status.ech.load(Ordering::Relaxed);
-                    row(ui, "Nama domain", if hidden { "Tersembunyi (ECH)".into() } else { "Terlihat".into() });
+                    let shown = match status.ech.get() {
+                        EchState::Hidden => "Tersembunyi (ECH)",
+                        EchState::Retrying => "Terlihat (ECH dicoba lagi otomatis)",
+                        EchState::Off => "Terlihat",
+                    };
+                    row(ui, "Nama domain", shown.into());
                 }
                 ui.separator();
                 row(ui, "Unduh", format!("{}/s", human_bytes(self.rate.down)));
