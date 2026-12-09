@@ -67,6 +67,13 @@ impl PhysIface {
         let ipv6 = i.ipv6.iter().map(|n| n.addr()).find(|a| (a.segments()[0] & 0xe000) == 0x2000);
         // DNS servers on the LAN are fine; ones inside the TUN range are not.
         let dns = i.dns_servers.clone();
+        // macOS: netdev reads /etc/resolv.conf, which shows the TUN's DNS
+        // while connected; split-tunnel names need the network's own.
+        #[cfg(target_os = "macos")]
+        let dns = {
+            let own = crate::macnet::physical_dns();
+            if own.is_empty() { dns.into_iter().filter(|d| *d != IpAddr::V4(crate::macnet::TUN_PEER)).collect() } else { own }
+        };
         let gateway6 = i.gateway.as_ref().and_then(|g| g.ipv6.first().copied());
         // Windows: "Wi-Fi" instead of the adapter GUID (only used in logs there).
         let name = if cfg!(windows) { i.friendly_name.clone().unwrap_or_else(|| i.name.clone()) } else { i.name.clone() };
