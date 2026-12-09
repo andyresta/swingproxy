@@ -642,6 +642,10 @@ fn icon() -> egui::IconData {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    // Used by the installer: quit the running SwingPRO (exit code 0 once none runs).
+    if args.iter().any(|a| a == "--quit") {
+        std::process::exit(if single::ask_quit(Duration::from_secs(15)) { 0 } else { 1 });
+    }
     let autoconnect = args.iter().any(|a| a == "--autoconnect");
     // --config <file>: use another config file (default: the per-user config dir)
     let cfg_path = args

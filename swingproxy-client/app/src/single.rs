@@ -10,6 +10,10 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 const HELLO: &[u8] = b"swingpro:show\n";
+/// Asks the running SwingPRO to quit for real (disconnect, restore the
+/// network): the installer uses it, since closing the window only hides it.
+const QUIT: &[u8] = b"swingpro:quit\n";
+const QUIT_ACK: &[u8] = b"ok\n";
 
 /// Per user, so two accounts on one machine don't find each other.
 fn addr() -> SocketAddr {
@@ -55,7 +59,33 @@ pub fn acquire(wait: Duration) -> Instance {
     }
 }
 
-/// Answer later launches: each one that says hello brings the window back.
+/// `swingpro --quit`: asks the running SwingPRO to quit and waits until it
+/// has (at most `wait`). True when none runs any more; false when it did not
+/// answer (an older version, which ignores the request) or is still exiting.
+pub fn ask_quit(wait: Duration) -> bool {
+    let addr = addr();
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+        return true; // not running
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut ack = [0u8; 8];
+    let acked = s.write_all(QUIT).is_ok() && s.read(&mut ack).is_ok_and(|n| ack[..n] == *QUIT_ACK);
+    if !acked {
+        return false;
+    }
+    // The port is free once the process has exited.
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(200));
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Answer later launches: each one that says hello brings the window back;
+/// `--quit` makes it quit.
 pub fn serve(listener: TcpListener, tx: Sender<Cmd>, ctx: egui::Context) {
     std::thread::Builder::new()
         .name("single-instance".into())
@@ -66,6 +96,10 @@ pub fn serve(listener: TcpListener, tx: Sender<Cmd>, ctx: egui::Context) {
                 let n = s.read(&mut buf).unwrap_or(0);
                 if buf[..n] == *HELLO {
                     let _ = tx.send(Cmd::Show);
+                    ctx.request_repaint();
+                } else if buf[..n] == *QUIT {
+                    let _ = tx.send(Cmd::Quit);
+                    let _ = s.write_all(QUIT_ACK);
                     ctx.request_repaint();
                 }
             }

@@ -65,22 +65,24 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
-// Ask a running SwingPRO to close (like clicking X), so it disconnects and
-// restores routes/DNS; force it only if it does not exit within ~10 s.
-procedure CloseSwingPRO();
+// Stops a running SwingPRO before files are replaced or removed.
+// `Exe --quit` (0.2.7+) asks it to quit for real: it disconnects and restores
+// routes/DNS, then exits. Closing its window (taskkill without /F) only hides
+// it to the tray since 0.2.5, so an older version is stopped by force after a
+// short wait; that is safe, network settings are crash-safe.
+procedure CloseSwingPRO(Exe: String);
 var
   Code, I: Integer;
 begin
-  if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code) then
-    Exit;
-  if Code <> 0 then
-    Exit; // not running
-  for I := 1 to 40 do
+  if FileExists(Exe) then
+    Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  for I := 1 to 6 do
   begin
-    Sleep(250);
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Exit;
     if Code <> 0 then
-      Exit; // gone
+      Exit; // not running (any more)
+    Sleep(500);
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(500);
@@ -88,14 +90,16 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  CloseSwingPRO();
+  // The new swingpro.exe knows --quit even when the installed one does not.
+  ExtractTemporaryFile('{#AppExe}');
+  CloseSwingPRO(ExpandConstant('{tmp}\{#AppExe}'));
   Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    CloseSwingPRO();
+    CloseSwingPRO(ExpandConstant('{app}\{#AppExe}'));
   if CurUninstallStep = usPostUninstall then
     if SuppressibleMsgBox(CustomMessage('DeleteSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{userappdata}\{#AppName}'), True, True, True);
