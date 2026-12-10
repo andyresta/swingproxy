@@ -103,6 +103,11 @@ impl DirectNet {
         DirectNet { iface: Some(iface) }
     }
 
+    /// The interface sockets are pinned to, if any.
+    pub fn iface(&self) -> Option<&PhysIface> {
+        self.iface.as_ref()
+    }
+
     pub async fn resolve(&self, target: &Addr) -> io::Result<Vec<SocketAddr>> {
         let (host, port) = match target {
             Addr::Socket(s) => return Ok(vec![*s]),

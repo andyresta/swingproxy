@@ -299,6 +299,49 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
 struct CacheFile {
     #[serde(default)]
     servers: BTreeMap<String, CacheEntry>,
+    /// Networks where ECH did not get through: network id -> until when
+    /// (unix seconds) to connect without trying ECH first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ech_blocked: BTreeMap<String, u64>,
+}
+
+/// How long a network is remembered for blocking ECH (renewed each time it
+/// blocks again, forgotten as soon as ECH works there).
+const ECH_BLOCKED_FOR: u64 = 3 * 24 * 3600;
+
+impl CacheFile {
+    fn ech_blocked_at(&self, network: &str, now: u64) -> bool {
+        self.ech_blocked.get(network).is_some_and(|&until| now < until)
+    }
+
+    fn set_ech_blocked_at(&mut self, network: &str, blocked: bool, now: u64) {
+        self.ech_blocked.retain(|_, until| now < *until);
+        if blocked {
+            self.ech_blocked.insert(network.to_string(), now + ECH_BLOCKED_FOR);
+        } else {
+            self.ech_blocked.remove(network);
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// ECH did not get through on `network` recently.
+pub fn ech_blocked(network: &str) -> bool {
+    cache_path().is_some_and(|p| read_cache(&p).ech_blocked_at(network, unix_now()))
+}
+
+/// Remembers whether ECH gets through on `network` (best effort).
+pub fn set_ech_blocked(network: &str, blocked: bool) {
+    let Some(path) = cache_path() else { return };
+    let mut file = read_cache(&path);
+    let before = file.ech_blocked_at(network, unix_now());
+    file.set_ech_blocked_at(network, blocked, unix_now());
+    if before != blocked || blocked {
+        write_cache(&path, &file);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,8 +352,15 @@ struct CacheEntry {
     ech: String,
 }
 
+#[cfg(not(test))]
 fn cache_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "SwingPRO").map(|d| d.config_dir().join("servers.toml"))
+}
+
+/// Tests (live ones connect for real) never touch the user's cache.
+#[cfg(test)]
+fn cache_path() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("swingpro-test-{}", std::process::id())).join("servers.toml"))
 }
 
 fn read_cache(path: &std::path::Path) -> CacheFile {
@@ -329,12 +379,16 @@ pub fn remember(host: &str, answer: &Answer) {
     let mut file = read_cache(&path);
     let entry = CacheEntry { ips: answer.ips.clone(), ech: answer.ech.as_deref().map(to_hex).unwrap_or_default() };
     file.servers.insert(host.to_ascii_lowercase(), entry);
+    write_cache(&path, &file);
+}
+
+fn write_cache(path: &std::path::Path, file: &CacheFile) {
     if let Some(dir) = path.parent() {
         let _ = crate::privilege::create_user_dir(dir);
     }
-    if let Ok(text) = toml::to_string_pretty(&file) {
-        let _ = std::fs::write(&path, text);
-        crate::privilege::give_to_user(&path);
+    if let Ok(text) = toml::to_string_pretty(file) {
+        let _ = std::fs::write(path, text);
+        crate::privilege::give_to_user(path);
     }
 }
 
@@ -352,6 +406,27 @@ fn from_hex(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ech_blocked_networks_expire_and_clear() {
+        let mut f = CacheFile::default();
+        let net = "Wi-Fi|192.168.1.1";
+        assert!(!f.ech_blocked_at(net, 1000));
+        f.set_ech_blocked_at(net, true, 1000);
+        assert!(f.ech_blocked_at(net, 1000));
+        assert!(!f.ech_blocked_at("Wi-Fi|10.0.0.1", 1000), "only that network");
+        assert!(!f.ech_blocked_at(net, 1000 + ECH_BLOCKED_FOR), "expires");
+        // ECH worked there: forgotten.
+        f.set_ech_blocked_at(net, false, 2000);
+        assert!(!f.ech_blocked_at(net, 2000));
+        // Expired entries are dropped on the next write.
+        f.set_ech_blocked_at("a", true, 0);
+        f.set_ech_blocked_at("b", true, ECH_BLOCKED_FOR + 1);
+        assert_eq!(f.ech_blocked.keys().collect::<Vec<_>>(), vec!["b"]);
+        // Old cache files (without the table) still load.
+        let old: CacheFile = toml::from_str("[servers]\n").unwrap();
+        assert!(old.ech_blocked.is_empty());
+    }
 
     #[test]
     fn base64url_matches_rfc4648() {
