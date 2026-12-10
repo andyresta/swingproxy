@@ -21,7 +21,7 @@ if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).S
 if (-not $iscc) { throw 'Inno Setup (ISCC.exe) tidak ditemukan.' }
 
 Write-Host '==> cargo build --release'
-cargo build --release -p swingproxy-app -p swingproxy-cli
+cargo build --release -p swingproxy-app -p swingproxy-cli -p swingproxy-svc
 if ($LASTEXITCODE -ne 0) { throw 'cargo build gagal' }
 
 Write-Host "==> Inno Setup: $iscc"

@@ -7,6 +7,7 @@
 #endif
 #define AppName "SwingPRO"
 #define AppExe "swingpro.exe"
+#define SvcExe "swingpro-svc.exe"
 #define BinDir "..\target\release"
 
 [Setup]
@@ -53,6 +54,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#BinDir}\swingpro.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\swingpro-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Background service (SYSTEM) for full VPN mode: the app itself never needs Administrator.
+Source: "{#BinDir}\{#SvcExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; Wintun driver DLL (amd64) for full VPN mode, from https://www.wintun.net
 Source: "wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -61,8 +64,14 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-; Start as the normal user; the app asks for Administrator itself when full VPN mode is used.
+; Install (or update) and start the SwingPRO service.
+Filename: "{app}\{#SvcExe}"; Parameters: "install"; StatusMsg: "Memasang layanan SwingPRO..."; Flags: runhidden waituntilterminated
+; Start as the normal user: full VPN mode goes through the service.
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+; Disconnects (restoring routes/DNS), stops and removes the service.
+Filename: "{app}\{#SvcExe}"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "SwingPROService"
 
 [Code]
 // Stops a running SwingPRO before files are replaced or removed.
@@ -89,10 +98,16 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
 begin
   // The new swingpro.exe knows --quit even when the installed one does not.
   ExtractTemporaryFile('{#AppExe}');
   CloseSwingPRO(ExpandConstant('{tmp}\{#AppExe}'));
+  // The service holds its exe: stop it (it disconnects first) before files
+  // are replaced; [Run] starts the new one.
+  ExtractTemporaryFile('{#SvcExe}');
+  Exec(ExpandConstant('{tmp}\{#SvcExe}'), 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
 end;
 

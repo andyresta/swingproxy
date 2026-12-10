@@ -3867,10 +3867,12 @@ dependencies = [
  "anyhow",
  "bytes",
  "directories",
+ "futures-util",
  "libc",
  "netdev",
  "rustls",
  "serde",
+ "serde_json",
  "socket2",
  "swingproxy-protocol",
  "system-configuration",
@@ -3883,6 +3885,7 @@ dependencies = [
  "tracing",
  "tun2proxy",
  "webpki-roots",
+ "windows-service",
  "windows-sys 0.61.2",
 ]
 
@@ -3896,6 +3899,20 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "swingproxy-svc"
+version = "0.2.6"
+dependencies = [
+ "anyhow",
+ "swingproxy-core",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "windows-service",
+ "winresource",
 ]
 
 [[package]]

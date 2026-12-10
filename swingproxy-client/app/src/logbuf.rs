@@ -19,6 +19,11 @@ impl LogBuffer {
         self.inner.lock().unwrap().iter().cloned().collect()
     }
 
+    /// Lines from elsewhere (the SwingPRO service).
+    pub fn push_line(&self, text: &str) {
+        self.push(text);
+    }
+
     fn push(&self, text: &str) {
         let mut q = self.inner.lock().unwrap();
         for line in text.lines().filter(|l| !l.trim().is_empty()) {

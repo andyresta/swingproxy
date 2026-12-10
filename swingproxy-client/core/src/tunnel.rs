@@ -44,7 +44,7 @@ const ECH_UPGRADE_CHECK: Duration = Duration::from_secs(15);
 const DRAIN_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// What the network can see of the server name on the live connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EchState {
     /// Visible: the server offers no ECH (or its key is unknown).
     Off,
@@ -67,7 +67,7 @@ impl EchView {
         }
     }
 
-    fn set(&self, s: EchState) {
+    pub(crate) fn set(&self, s: EchState) {
         let v = match s {
             EchState::Off => 0,
             EchState::Hidden => 1,

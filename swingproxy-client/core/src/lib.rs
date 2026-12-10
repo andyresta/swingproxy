@@ -12,6 +12,7 @@ pub mod macnet;
 pub mod privilege;
 pub mod router;
 pub mod rules;
+pub mod service;
 pub mod tun_mode;
 pub mod tunnel;
 #[cfg(windows)]

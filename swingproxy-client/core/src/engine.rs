@@ -32,7 +32,7 @@ const FULL_ATTEMPT: Duration = Duration::from_secs(25);
 /// only this long before we fall back to the normal network.
 const QUICK_RETRY: Duration = Duration::from_secs(6);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Stopped,
     Connecting,
@@ -76,6 +76,21 @@ impl Status {
 
     pub fn connected_for(&self) -> Option<Duration> {
         self.connected_since.lock().unwrap().map(|t| t.elapsed())
+    }
+
+    /// Shows a phase decided outside an engine (the app waiting for the service).
+    pub fn show(&self, p: Phase) {
+        self.set(p);
+    }
+
+    /// Shows the state of the engine that runs in the service.
+    pub fn mirror(&self, s: &crate::service::Snapshot) {
+        *self.phase.lock().unwrap() = Some(s.phase.clone());
+        *self.connected_since.lock().unwrap() =
+            s.connected_secs.and_then(|secs| Instant::now().checked_sub(Duration::from_secs(secs)));
+        self.counters.tx.store(s.tx, std::sync::atomic::Ordering::Relaxed);
+        self.counters.rx.store(s.rx, std::sync::atomic::Ordering::Relaxed);
+        self.ech.set(s.ech);
     }
 }
 
