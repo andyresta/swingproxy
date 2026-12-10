@@ -58,7 +58,27 @@ impl DnsConf {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DnsTaken {
     service: String,
+    /// `State:` DNS (from DHCP).
     original: DnsConf,
+    /// `Setup:` DNS, when the user typed DNS servers into System Settings:
+    /// those win over `State:`, so they are pointed into the TUN as well.
+    #[serde(default)]
+    manual: Option<DnsConf>,
+}
+
+impl DnsConf {
+    /// Manual DNS that overrides DHCP's (only server addresses do).
+    fn overrides(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
+    /// The same configuration, resolving through the TUN.
+    fn via_tun(&self) -> DnsConf {
+        DnsConf {
+            servers: vec![TUN_DNS.to_string()],
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -142,6 +162,19 @@ fn parse_defaults(netstat: &str) -> Vec<DefaultRoute> {
 /// (or nothing is known to restore it to). tproxy-config replaced the default
 /// route with one into its TUN; a failed restore left that (or no default
 /// route at all, next to a scoped one on the real interface).
+/// The network's own DNS servers, also while they point into the TUN:
+/// manual (`Setup:`) wins over DHCP (`State:`), and what we recorded when
+/// taking DNS over stands in for a value that is ours now.
+fn pick_dns(setup: Option<DnsConf>, state: Option<DnsConf>, recorded: Option<&DnsTaken>) -> Vec<IpAddr> {
+    let live = |c: Option<DnsConf>| c.filter(|c| c.overrides() && !c.is_ours());
+    let conf = live(setup)
+        .or_else(|| recorded.and_then(|d| d.manual.clone()))
+        .or_else(|| live(state))
+        .or_else(|| recorded.map(|d| d.original.clone()));
+    conf.map(|c| c.servers.iter().filter_map(|s| s.parse().ok()).collect())
+        .unwrap_or_default()
+}
+
 fn repair_target(routes: &[DefaultRoute], preferred: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     let tun_peer = TUN_PEER.to_string();
     let broken = routes
@@ -275,8 +308,15 @@ mod imp {
             out
         }
 
-        fn dns_key(service: &str) -> CFString {
-            format!("State:/Network/Service/{service}/DNS")
+        /// DHCP's DNS, published by configd.
+        pub const STATE: &str = "State:";
+        /// DNS typed into System Settings; overrides `STATE`. Writing it in
+        /// the dynamic store (not the preferences) is temporary: configd
+        /// rebuilds it from the preferences on reboot or any settings change.
+        pub const SETUP: &str = "Setup:";
+
+        fn dns_key(prefix: &str, service: &str) -> CFString {
+            format!("{prefix}/Network/Service/{service}/DNS")
                 .as_str()
                 .into()
         }
@@ -288,8 +328,8 @@ mod imp {
             entry::<CFString>(&dict, "PrimaryService").map(|s| s.to_string())
         }
 
-        pub fn get_dns(service: &str) -> Option<DnsConf> {
-            let plist = store()?.get(dns_key(service))?;
+        pub fn get_dns(prefix: &str, service: &str) -> Option<DnsConf> {
+            let plist = store()?.get(dns_key(prefix, service))?;
             let dict = plist.downcast::<CFDictionary>()?;
             Some(DnsConf {
                 servers: strings(&dict, "ServerAddresses"),
@@ -298,11 +338,11 @@ mod imp {
             })
         }
 
-        pub fn set_dns(service: &str, conf: &DnsConf) -> bool {
+        pub fn set_dns(prefix: &str, service: &str, conf: &DnsConf) -> bool {
             let Some(store) = store() else { return false };
             if conf == &DnsConf::default() {
                 // There was no DNS entry before us.
-                return store.remove(dns_key(service));
+                return store.remove(dns_key(prefix, service));
             }
             let array = |v: &[String]| {
                 let items: Vec<CFString> = v.iter().map(|s| CFString::new(s)).collect();
@@ -317,17 +357,42 @@ mod imp {
                 pairs.push((CFString::new("DomainName"), CFString::new(d).as_CFType()));
             }
             let dict = CFDictionary::from_CFType_pairs(&pairs);
-            store.set::<CFString, CFDictionary>(dns_key(service), dict.to_untyped())
+            store.set::<CFString, CFDictionary>(dns_key(prefix, service), dict.to_untyped())
         }
     }
 
     /// Puts a service's DNS back, unless someone else changed it since.
     fn restore_dns(taken: &DnsTaken) {
-        if sc::get_dns(&taken.service).is_some_and(|c| c.is_ours())
-            && !sc::set_dns(&taken.service, &taken.original)
-        {
+        let mut ok = true;
+        if sc::get_dns(sc::STATE, &taken.service).is_some_and(|c| c.is_ours()) {
+            ok &= sc::set_dns(sc::STATE, &taken.service, &taken.original);
+        }
+        if let Some(manual) = &taken.manual {
+            if sc::get_dns(sc::SETUP, &taken.service).is_some_and(|c| c.is_ours()) {
+                ok &= sc::set_dns(sc::SETUP, &taken.service, manual);
+            }
+        }
+        if !ok {
             tracing::warn!("DNS jaringan tidak bisa dikembalikan: matikan lalu nyalakan Wi-Fi");
         }
+    }
+
+    /// DNS servers of the real network (never the TUN's), for resolving
+    /// split-tunnel names outside the VPN.
+    pub fn physical_dns() -> Vec<IpAddr> {
+        let Some(service) = sc::primary_service() else {
+            return Vec::new();
+        };
+        let recorded = std::fs::read_to_string(STATE_FILE)
+            .ok()
+            .and_then(|t| toml::from_str::<State>(&t).ok())
+            .and_then(|s| s.dns)
+            .filter(|d| d.service == service);
+        pick_dns(
+            sc::get_dns(sc::SETUP, &service),
+            sc::get_dns(sc::STATE, &service),
+            recorded.as_ref(),
+        )
     }
 
     // ------------------------------------------------ state file
@@ -449,8 +514,10 @@ mod imp {
                 tracing::warn!("layanan jaringan utama tidak ditemukan: DNS tidak lewat VPN");
                 return;
             };
-            let current = sc::get_dns(&service).unwrap_or_default();
-            if current.is_ours()
+            let current = sc::get_dns(sc::STATE, &service).unwrap_or_default();
+            let manual = sc::get_dns(sc::SETUP, &service).filter(DnsConf::overrides);
+            let ours_now = current.is_ours() && manual.as_ref().is_none_or(DnsConf::is_ours);
+            if ours_now
                 && self
                     .state
                     .dns
@@ -459,20 +526,32 @@ mod imp {
             {
                 return;
             }
-            if let Some(old) = self.state.dns.take() {
-                restore_dns(&old);
+            // Ours already but not on record (left by a crash): nothing to put back.
+            let keep = |c: DnsConf| if c.is_ours() { DnsConf::default() } else { c };
+            let (original, manual) = match self.state.dns.take() {
+                // Same service, configd republished only part of it: keep
+                // what we recorded for the part that is still ours.
+                Some(old) if old.service == service => (
+                    if current.is_ours() { old.original } else { current },
+                    match manual {
+                        Some(m) if m.is_ours() => old.manual,
+                        m => m,
+                    },
+                ),
+                old => {
+                    if let Some(old) = old {
+                        restore_dns(&old);
+                    }
+                    (keep(current), manual.map(keep).filter(DnsConf::overrides))
+                }
+            };
+            let mut ok = sc::set_dns(sc::STATE, &service, &original.via_tun());
+            if let Some(m) = &manual {
+                ok &= sc::set_dns(sc::SETUP, &service, &m.via_tun());
+                tracing::info!("DNS manual di pengaturan jaringan diarahkan ke VPN sementara");
             }
-            let original = if current.is_ours() {
-                DnsConf::default()
-            } else {
-                current
-            };
-            let ours = DnsConf {
-                servers: vec![TUN_DNS.to_string()],
-                ..original.clone()
-            };
-            if sc::set_dns(&service, &ours) {
-                self.state.dns = Some(DnsTaken { service, original });
+            self.state.dns = Some(DnsTaken { service, original, manual });
+            if ok {
                 flush_dns_cache();
             } else {
                 tracing::warn!("DNS sistem tidak bisa diarahkan ke VPN");
@@ -584,6 +663,49 @@ destination: default
     }
 
     #[test]
+    fn physical_dns_never_the_tun() {
+        let conf = |s: &str| DnsConf {
+            servers: vec![s.into()],
+            ..DnsConf::default()
+        };
+        let ip = |s: &str| vec![s.parse::<IpAddr>().unwrap()];
+        let taken = DnsTaken {
+            service: "S".into(),
+            original: conf("192.168.1.1"),
+            manual: Some(conf("10.175.4.4")),
+        };
+        // Not connected: manual wins over DHCP.
+        assert_eq!(pick_dns(Some(conf("10.175.4.4")), Some(conf("192.168.1.1")), None), ip("10.175.4.4"));
+        assert_eq!(pick_dns(None, Some(conf("192.168.1.1")), None), ip("192.168.1.1"));
+        // Connected: both point into the TUN, the record has the real ones.
+        assert_eq!(pick_dns(Some(conf(TUN_DNS)), Some(conf(TUN_DNS)), Some(&taken)), ip("10.175.4.4"));
+        let dhcp_only = DnsTaken { manual: None, ..taken.clone() };
+        assert_eq!(pick_dns(None, Some(conf(TUN_DNS)), Some(&dhcp_only)), ip("192.168.1.1"));
+        // DHCP renewed (not ours any more): the live value is newer.
+        assert_eq!(pick_dns(None, Some(conf("192.168.1.254")), Some(&dhcp_only)), ip("192.168.1.254"));
+        // Ours with no record (left by a crash): nothing rather than the TUN.
+        assert!(pick_dns(None, Some(conf(TUN_DNS)), None).is_empty());
+    }
+
+    #[test]
+    fn manual_dns_overrides_only_with_servers() {
+        let manual = DnsConf {
+            servers: vec!["10.175.4.4".into()],
+            search: vec!["corp".into()],
+            domain: None,
+        };
+        assert!(manual.overrides());
+        let tun = manual.via_tun();
+        assert!(tun.is_ours());
+        assert_eq!(tun.search, manual.search);
+        let search_only = DnsConf {
+            search: vec!["corp".into()],
+            ..DnsConf::default()
+        };
+        assert!(!search_only.overrides());
+    }
+
+    #[test]
     fn state_file_round_trip() {
         let state = State {
             routes: vec![BypassRoute {
@@ -598,11 +720,18 @@ destination: default
                     search: vec!["lan".into()],
                     domain: None,
                 },
+                manual: Some(DnsConf {
+                    servers: vec!["10.175.4.4".into()],
+                    ..DnsConf::default()
+                }),
             }),
         };
         let text = toml::to_string(&state).unwrap();
         assert_eq!(toml::from_str::<State>(&text).unwrap(), state);
         assert_eq!(toml::from_str::<State>("").unwrap(), State::default());
+        // State files from before manual DNS was handled still load.
+        let old = "[dns]\nservice = \"X\"\n\n[dns.original]\nservers = [\"1.1.1.1\"]\n";
+        assert_eq!(toml::from_str::<State>(old).unwrap().dns.unwrap().manual, None);
     }
 
     const ACTIVE: &str = "Routing tables

@@ -121,7 +121,17 @@ Catatan:
 
 - Butuh **`wintun.dll`** di folder yang sama dengan `swingpro.exe`. Unduh dari https://www.wintun.net
   (zip resmi dari pembuat WireGuard), lalu ambil `wintun/bin/amd64/wintun.dll` (atau `arm64` untuk PC ARM).
-- Butuh hak Administrator. Aplikasi menyediakan tombol **"Jalankan sebagai Administrator"**.
+- Hak Administrator **cukup sekali, saat install**. Installer memasang layanan **SwingPRO VPN**
+  (`swingpro-svc.exe`, berjalan sebagai SYSTEM, menyala otomatis saat Windows start) yang
+  menjalankan mode VPN penuh. Aplikasi dibuka sebagai user biasa dan hanya menyuruh layanan itu
+  menyambung/memutus lewat named pipe lokal `\\.\pipe\SwingPRO`:
+  - hanya user yang login di PC itu yang bisa memakainya, akses dari jaringan ditolak;
+  - user biasa tidak bisa membuat pipe tiruan, dan aplikasi mengecek bahwa yang menjawab memang
+    proses layanan SwingPRO sebelum mengirim link;
+  - layanan hanya menjalankan mode VPN penuh dengan proxy lokal di 127.0.0.1.
+- Tanpa layanan (memakai `swingpro.exe` saja, tanpa installer): tetap ada tombol
+  **"Jalankan sebagai Administrator"**.
+- Perintah layanan (sebagai Administrator): `swingpro-svc install | uninstall | stop | console`.
 - Cara kerja: aplikasi membuat adapter jaringan "SwingPRO" dan mengarahkan semua traffic ke sana.
   Alamat VPS dikecualikan supaya koneksi tunnel itu sendiri tidak ikut masuk. DNS dijawab lokal
   dengan alamat sementara (198.18.x.x), lalu nama domain asli diteruskan ke server. Dengan begitu
@@ -236,7 +246,11 @@ Encrypted ClientHello**.
   ECH dicoba lagi otomatis setelah gagal; tombol "Jalankan sebagai Administrator" di Windows,
   macOS (dialog password), dan Linux (pkexec). Bagian macOS/Linux baru lolos build CI, belum
   dites langsung di OS tersebut.
-- Rencana berikutnya: service latar belakang supaya UI tidak perlu admin.
+- ✅ 0.2.7: Windows memakai layanan latar belakang (admin cukup saat install); koneksi lebih
+  cepat (alamat server dicoba paralel, jaringan yang memblokir ECH diingat, waktu tiap tahap di
+  Log); macOS: DNS yang diisi manual ikut diarahkan ke VPN (split tunnel domain dan WhatsApp);
+  installer tidak lagi tertahan di "Preparing to Install".
+- Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
 
@@ -251,6 +265,8 @@ core/src/
   macnet.rs    macOS: rute /1 ke utun, rute pengecualian, DNS (dynamic store), bersihkan sisa crash
   engine.rs    start/stop + status (dipakai GUI dan CLI)
   privilege.rs cek admin/root, relaunch sebagai Administrator (UAC / dialog password macOS / pkexec)
+  service/     protokol aplikasi <-> layanan; Windows: named pipe (server + klien)
 cli/           swingpro-cli
 app/           swingpro (UI egui)
+svc/           swingpro-svc (layanan Windows untuk mode VPN penuh tanpa admin)
 ```

@@ -1,12 +1,14 @@
 // Release builds on Windows: no console window behind the app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod backend;
 mod logbuf;
 mod single;
 mod theme;
 mod tray;
 mod widgets;
 
+use backend::Backend;
 use eframe::egui::{self, Align, Layout, RichText};
 use logbuf::LogBuffer;
 use std::path::PathBuf;
@@ -26,7 +28,7 @@ enum Page {
 }
 
 struct App {
-    engine: Arc<Mutex<Engine>>,
+    engine: Arc<Mutex<Backend>>,
     cfg: ClientConfig,
     cfg_path: PathBuf,
     logs: LogBuffer,
@@ -101,7 +103,7 @@ fn rule_count(text: &str) -> usize {
 
 impl App {
     fn new(
-        engine: Arc<Mutex<Engine>>,
+        engine: Arc<Mutex<Backend>>,
         cfg: ClientConfig,
         cfg_path: PathBuf,
         logs: LogBuffer,
@@ -229,7 +231,12 @@ impl App {
     }
 
     fn needs_admin(&self) -> bool {
-        self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated()
+        self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated() && !self.service_ready()
+    }
+
+    /// Windows: the SwingPRO service runs full VPN mode, no Administrator needed.
+    fn service_ready(&self) -> bool {
+        self.engine.lock().unwrap().service_ready()
     }
 
     // ------------------------------------------------------------ tray
@@ -533,6 +540,7 @@ impl App {
             ui.label(RichText::new("Mode").strong());
             widgets::segmented(ui, p, &mut self.cfg.mode, &[(Mode::Tun, "VPN penuh"), (Mode::Proxy, "Proxy saja")]);
             let desc = match self.cfg.mode {
+                Mode::Tun if self.service_ready() => "Semua aplikasi lewat VPN, dijalankan oleh layanan SwingPRO (tanpa Administrator).".to_string(),
                 Mode::Tun => "Semua aplikasi lewat VPN. Butuh hak Administrator.".to_string(),
                 Mode::Proxy => format!(
                     "Hanya aplikasi yang diatur ke proxy {} (SOCKS5/HTTP). Tanpa admin. Git: git config --global http.proxy http://{}",
@@ -642,6 +650,10 @@ fn icon() -> egui::IconData {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    // Used by the installer: quit the running SwingPRO (exit code 0 once none runs).
+    if args.iter().any(|a| a == "--quit") {
+        std::process::exit(if single::ask_quit(Duration::from_secs(15)) { 0 } else { 1 });
+    }
     let autoconnect = args.iter().any(|a| a == "--autoconnect");
     // --config <file>: use another config file (default: the per-user config dir)
     let cfg_path = args
@@ -672,11 +684,18 @@ fn main() -> eframe::Result {
 
     // VPN mode runs netsh/route: keep their cmd windows from popping up.
     swingproxy_core::console::hide_child_consoles();
-    // Routes left behind if SwingPRO crashed or was killed last time.
-    swingproxy_core::tun_mode::cleanup_stale();
+    // Routes left behind if SwingPRO crashed or was killed last time; not
+    // while the SwingPRO service is connected (those routes are its VPN).
+    #[cfg(windows)]
+    let service_connected = swingproxy_core::service::snapshot().is_some_and(|s| s.busy);
+    #[cfg(not(windows))]
+    let service_connected = false;
+    if !service_connected {
+        swingproxy_core::tun_mode::cleanup_stale();
+    }
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    let engine = Arc::new(Mutex::new(Engine::new(rt.handle().clone())));
+    let engine = Arc::new(Mutex::new(Backend::new(Engine::new(rt.handle().clone()))));
     let cfg = ClientConfig::load(&cfg_path).unwrap_or_default();
 
     let options = eframe::NativeOptions {
@@ -694,6 +713,15 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
+            #[cfg(windows)]
+            {
+                let (logs, ctx) = (logs.clone(), cc.egui_ctx.clone());
+                let svc = swingproxy_core::service::ServiceClient::spawn(move |l| logs.push_line(l), move || ctx.request_repaint());
+                if svc.available() {
+                    tracing::info!("layanan SwingPRO tersedia: mode VPN penuh tanpa Administrator");
+                }
+                e2.lock().unwrap().attach(svc);
+            }
             let (tx, rx) = mpsc::channel();
             if let Some(l) = instance {
                 single::serve(l, tx.clone(), cc.egui_ctx.clone());

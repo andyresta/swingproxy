@@ -7,6 +7,7 @@
 #endif
 #define AppName "SwingPRO"
 #define AppExe "swingpro.exe"
+#define SvcExe "swingpro-svc.exe"
 #define BinDir "..\target\release"
 
 [Setup]
@@ -53,6 +54,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#BinDir}\swingpro.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\swingpro-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Background service (SYSTEM) for full VPN mode: the app itself never needs Administrator.
+Source: "{#BinDir}\{#SvcExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; Wintun driver DLL (amd64) for full VPN mode, from https://www.wintun.net
 Source: "wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -61,41 +64,57 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-; Start as the normal user; the app asks for Administrator itself when full VPN mode is used.
+; Install (or update) and start the SwingPRO service.
+Filename: "{app}\{#SvcExe}"; Parameters: "install"; StatusMsg: "Memasang layanan SwingPRO..."; Flags: runhidden waituntilterminated
+; Start as the normal user: full VPN mode goes through the service.
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
+[UninstallRun]
+; Disconnects (restoring routes/DNS), stops and removes the service.
+Filename: "{app}\{#SvcExe}"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "SwingPROService"
+
 [Code]
-// Ask a running SwingPRO to close (like clicking X), so it disconnects and
-// restores routes/DNS; force it only if it does not exit within ~10 s.
-procedure CloseSwingPRO();
+// Stops a running SwingPRO before files are replaced or removed.
+// `Exe --quit` (0.2.7+) asks it to quit for real: it disconnects and restores
+// routes/DNS, then exits. Closing its window (taskkill without /F) only hides
+// it to the tray since 0.2.5, so an older version is stopped by force after a
+// short wait; that is safe, network settings are crash-safe.
+procedure CloseSwingPRO(Exe: String);
 var
   Code, I: Integer;
 begin
-  if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code) then
-    Exit;
-  if Code <> 0 then
-    Exit; // not running
-  for I := 1 to 40 do
+  if FileExists(Exe) then
+    Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  for I := 1 to 6 do
   begin
-    Sleep(250);
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Exit;
     if Code <> 0 then
-      Exit; // gone
+      Exit; // not running (any more)
+    Sleep(500);
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(500);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
 begin
-  CloseSwingPRO();
+  // The new swingpro.exe knows --quit even when the installed one does not.
+  ExtractTemporaryFile('{#AppExe}');
+  CloseSwingPRO(ExpandConstant('{tmp}\{#AppExe}'));
+  // The service holds its exe: stop it (it disconnects first) before files
+  // are replaced; [Run] starts the new one.
+  ExtractTemporaryFile('{#SvcExe}');
+  Exec(ExpandConstant('{tmp}\{#SvcExe}'), 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    CloseSwingPRO();
+    CloseSwingPRO(ExpandConstant('{app}\{#AppExe}'));
   if CurUninstallStep = usPostUninstall then
     if SuppressibleMsgBox(CustomMessage('DeleteSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{userappdata}\{#AppName}'), True, True, True);
