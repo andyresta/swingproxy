@@ -14,8 +14,8 @@ Installer ketiga OS dibangun otomatis oleh **GitHub Actions**
 Versi diambil dari `swingproxy-client/Cargo.toml`. Naikkan versi, lalu tag:
 
 ```
-git tag v0.2.6
-git push origin v0.2.6
+git tag v0.2.7
+git push origin v0.2.7
 ```
 
 Actions akan build ketiga OS lalu membuat **GitHub Release** berisi semua file.

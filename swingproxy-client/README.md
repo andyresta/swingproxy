@@ -246,7 +246,10 @@ Encrypted ClientHello**.
   ECH dicoba lagi otomatis setelah gagal; tombol "Jalankan sebagai Administrator" di Windows,
   macOS (dialog password), dan Linux (pkexec). Bagian macOS/Linux baru lolos build CI, belum
   dites langsung di OS tersebut.
-- ✅ Windows: layanan latar belakang, admin cukup saat install (belum dirilis).
+- ✅ 0.2.7: Windows memakai layanan latar belakang (admin cukup saat install); koneksi lebih
+  cepat (alamat server dicoba paralel, jaringan yang memblokir ECH diingat, waktu tiap tahap di
+  Log); macOS: DNS yang diisi manual ikut diarahkan ke VPN (split tunnel domain dan WhatsApp);
+  installer tidak lagi tertahan di "Preparing to Install".
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
