@@ -14,6 +14,7 @@ use crate::direct::{DirectNet, PhysIface};
 use crate::router::Router;
 use crate::rules::Rules;
 use crate::tunnel::{self, Tunnel};
+use crate::monitor::Monitor;
 use crate::tun_mode::{NetEvent, TunOptions};
 use crate::{inbound, tun_mode};
 use anyhow::{Context, Result, anyhow};
@@ -97,16 +98,22 @@ impl Status {
 pub struct Engine {
     rt: tokio::runtime::Handle,
     status: Arc<Status>,
+    monitor: Arc<Monitor>,
     run: Option<(CancellationToken, JoinHandle<()>)>,
 }
 
 impl Engine {
     pub fn new(rt: tokio::runtime::Handle) -> Engine {
-        Engine { rt, status: Arc::new(Status::default()), run: None }
+        Engine { rt, status: Arc::new(Status::default()), monitor: Monitor::new(), run: None }
     }
 
     pub fn status(&self) -> Arc<Status> {
         self.status.clone()
+    }
+
+    /// Which app goes where during the current (or last) session.
+    pub fn monitor(&self) -> Arc<Monitor> {
+        self.monitor.clone()
     }
 
     /// True while a session is running or still shutting down.
@@ -121,9 +128,11 @@ impl Engine {
         let stop = CancellationToken::new();
         let status = self.status.clone();
         status.set(Phase::Connecting);
+        self.monitor.clear();
+        let monitor = self.monitor.clone();
         let s2 = stop.clone();
         let handle = self.rt.spawn(async move {
-            match run(cfg, status.clone(), s2).await {
+            match run(cfg, status.clone(), monitor, s2).await {
                 Ok(()) => status.set(Phase::Stopped),
                 Err(e) => {
                     tracing::error!("{e:#}");
@@ -200,7 +209,7 @@ async fn tun_exited(tun: &mut Option<TunHandle>) -> anyhow::Error {
     }
 }
 
-async fn run(cfg: ClientConfig, status: Arc<Status>, stop: CancellationToken) -> Result<()> {
+async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop: CancellationToken) -> Result<()> {
     let ep = Endpoint::parse(&cfg.link).context("link koneksi tidak valid")?;
     if cfg.mode == Mode::Tun {
         tun_mode::check_prerequisites()?;
@@ -227,7 +236,10 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, stop: CancellationToken) ->
     let local = listener.local_addr()?;
     tracing::info!("local proxy (SOCKS5 + HTTP) on {local}");
     // In TUN mode the engine itself falls back by taking the TUN down.
-    let router = Arc::new(Router::new(tunnel.clone(), cfg.fallback_direct && cfg.mode == Mode::Proxy, rules));
+    if cfg.mode == Mode::Tun {
+        crate::monitor::install_tun_hook();
+    }
+    let router = Arc::new(Router::new(tunnel.clone(), cfg.fallback_direct && cfg.mode == Mode::Proxy, rules, monitor));
     tokio::spawn(inbound::serve(listener, router.clone(), stop.child_token()));
 
     let mut tun: Option<TunHandle> = None;
@@ -316,5 +328,124 @@ async fn supervise(
                 backoff = (backoff * 2).min(if fallback { Duration::from_secs(15) } else { Duration::from_secs(30) });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitor::{Inlet, MonitorQuery, Route};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// HTTP GET through the local SOCKS5 proxy; returns the bytes received.
+    async fn get_via_socks(proxy: SocketAddr, host: &str) -> usize {
+        let mut s = TcpStream::connect(proxy).await.unwrap();
+        s.write_all(&[5, 1, 0]).await.unwrap();
+        let mut r = [0u8; 2];
+        s.read_exact(&mut r).await.unwrap();
+        let mut req = vec![5, 1, 0, 3, host.len() as u8];
+        req.extend_from_slice(host.as_bytes());
+        req.extend_from_slice(&80u16.to_be_bytes());
+        s.write_all(&req).await.unwrap();
+        let mut rep = [0u8; 10];
+        s.read_exact(&mut rep).await.unwrap();
+        assert_eq!(rep[1], 0, "SOCKS connect to {host} failed");
+        s.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut body = Vec::new();
+        s.read_to_end(&mut body).await.unwrap();
+        body.len()
+    }
+
+    /// Live: the monitor sees this test process, where it went, which way,
+    /// and how much, while the proxy keeps working as before.
+    /// `SWINGPRO_TEST_LINK=https://... cargo test -p swingproxy-core monitor_live -- --ignored`
+    #[test]
+    #[ignore = "needs SWINGPRO_TEST_LINK (a real server)"]
+    fn monitor_live_proxy_mode() {
+        let Ok(link) = std::env::var("SWINGPRO_TEST_LINK") else { return };
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let proxy = SocketAddr::from(([127, 0, 0, 1], port));
+        let cfg = ClientConfig {
+            link,
+            mode: Mode::Proxy,
+            listen: proxy.to_string(),
+            fallback_direct: false,
+            split_rules: vec!["example.org".into()],
+            ..ClientConfig::default()
+        };
+        let t0 = std::time::Instant::now();
+        let step = |what: &str| eprintln!("[{:>6.1} dtk] {what}", t0.elapsed().as_secs_f32());
+        let mut engine = Engine::new(rt.handle().clone());
+        engine.start(cfg);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while engine.status().phase() != Phase::Connected {
+            assert!(std::time::Instant::now() < until, "not connected: {:?}", engine.status().phase());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        step("tersambung");
+        let (via_vpn, direct) = rt.block_on(async { (get_via_socks(proxy, "example.com").await, get_via_socks(proxy, "example.org").await) });
+        assert!(via_vpn > 100 && direct > 100);
+        step("dua request HTTP selesai");
+        std::thread::sleep(Duration::from_millis(400)); // app lookup runs in the background
+
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let v = engine.monitor().view(&MonitorQuery { app: Some(me.clone()) });
+        let app = v.apps.iter().find(|a| a.name == me).unwrap_or_else(|| panic!("{me} not in {:?}", v.apps));
+        assert_eq!(app.conns, 2);
+        assert!(app.vpn > 100 && app.split > 100 && app.via_proxy == app.total(), "{app:?}");
+        let d = v.detail.unwrap();
+        assert!(d.path.ends_with(&me));
+        let row = |dest: &str| d.dests.iter().find(|r| r.dest == dest).unwrap_or_else(|| panic!("{dest} missing: {:?}", d.dests)).clone();
+        let (com, org) = (row("example.com:80"), row("example.org:80"));
+        assert_eq!((com.route, com.inlet, com.down as usize), (Route::Vpn, Inlet::Proxy, via_vpn));
+        assert_eq!((org.route, org.down as usize), (Route::Split, direct));
+        assert!(com.up > 30 && com.active == 0 && com.idle_secs.is_some());
+
+        step("monitor dicek");
+        // "Cek status" goes the same way and reports what the server answered.
+        let (https, refused) = rt.block_on(async {
+            (crate::probe::check(proxy, "example.com:443").await, crate::probe::check(proxy, "127.0.0.1:9").await)
+        });
+        assert_eq!(https.verdict, crate::probe::Verdict::Ok, "{https:?}");
+        assert!(https.summary.starts_with("HTTP "), "{https:?}");
+        assert_eq!(refused.verdict, crate::probe::Verdict::Failed, "{refused:?}");
+        step(&format!("cek status selesai ({} ms / {} ms)", https.millis, refused.millis));
+
+        engine.shutdown(Duration::from_secs(5));
+        step("engine berhenti");
+    }
+
+    /// Live: "cek status" of a bare IP (Google, as seen for QUIC traffic).
+    #[test]
+    #[ignore = "needs SWINGPRO_TEST_LINK (a real server)"]
+    fn probe_live_ip() {
+        let Ok(link) = std::env::var("SWINGPRO_TEST_LINK") else { return };
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let proxy = SocketAddr::from(([127, 0, 0, 1], port));
+        let cfg = ClientConfig { link, mode: Mode::Proxy, listen: proxy.to_string(), fallback_direct: false, ..ClientConfig::default() };
+        let mut engine = Engine::new(rt.handle().clone());
+        engine.start(cfg);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while engine.status().phase() != Phase::Connected {
+            assert!(std::time::Instant::now() < until, "not connected");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // A real Google address (not looked up here: with SwingPRO's own VPN on,
+        // this PC's DNS gives virtual 198.18.x.x addresses).
+        let ip = rt.block_on(crate::probe::check(proxy, "142.251.12.102:443"));
+        // Google answers a bare IP with a stand-in certificate: still reachable.
+        assert_eq!(ip.verdict, crate::probe::Verdict::Ok, "{ip:?}");
+        assert!(ip.summary.starts_with("server menjawab TLS"), "{ip:?}");
+        // Cloudflare's certificate names its IP: the full HTTP check runs.
+        let cf = rt.block_on(crate::probe::check(proxy, "1.1.1.1:443"));
+        assert!(cf.summary.starts_with("HTTP "), "{cf:?}");
+        // Nothing listens there: unreachable, never green.
+        let dead = rt.block_on(crate::probe::check(proxy, "192.0.2.1:443"));
+        assert_eq!(dead.verdict, crate::probe::Verdict::Failed, "{dead:?}");
+        engine.shutdown(Duration::from_secs(5));
     }
 }

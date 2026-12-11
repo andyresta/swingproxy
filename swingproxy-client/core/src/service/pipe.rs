@@ -11,6 +11,7 @@
 use super::{LogRing, Request, Response, SERVICE_NAME, Snapshot, handle};
 use crate::config::ClientConfig;
 use crate::engine::{Engine, Phase, Status};
+use crate::monitor::{MonitorQuery, MonitorView};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -224,7 +225,19 @@ pub struct ServiceClient {
     cmds: mpsc::Sender<Request>,
     status: Arc<Status>,
     remote: Arc<Mutex<Remote>>,
+    monitor: Arc<Mutex<MonitorWant>>,
 }
+
+/// The connection monitor, fetched only while the app shows it.
+#[derive(Default)]
+struct MonitorWant {
+    query: MonitorQuery,
+    asked: Option<Instant>,
+    view: Option<MonitorView>,
+}
+
+/// The monitor stops being fetched this long after the app last asked.
+const MONITOR_IDLE: Duration = Duration::from_secs(3);
 
 impl ServiceClient {
     /// `on_log`: each new log line of the service. `wake`: something changed
@@ -233,11 +246,32 @@ impl ServiceClient {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Status::default());
         let remote = Arc::new(Mutex::new(Remote::default()));
-        let mut w = Worker { status: status.clone(), remote: remote.clone(), log_from: 0, on_log: Box::new(on_log), wake: Box::new(wake) };
+        let monitor = Arc::new(Mutex::new(MonitorWant::default()));
+        let mut w = Worker {
+            status: status.clone(),
+            remote: remote.clone(),
+            monitor: monitor.clone(),
+            log_from: 0,
+            on_log: Box::new(on_log),
+            wake: Box::new(wake),
+        };
         // The first answer right away: the app decides on it at start.
         w.poll();
         std::thread::Builder::new().name("swingpro-service".into()).spawn(move || w.run(rx)).ok();
-        ServiceClient { cmds: tx, status, remote }
+        ServiceClient { cmds: tx, status, remote, monitor }
+    }
+
+    /// The latest connection monitor view (refreshed in the background while
+    /// the app keeps asking; a new `query` is fetched right away).
+    pub fn monitor_view(&self, query: MonitorQuery) -> Option<MonitorView> {
+        let mut m = self.monitor.lock().unwrap();
+        let fresh = m.query != query || m.asked.is_none_or(|t| t.elapsed() > MONITOR_IDLE);
+        m.query = query.clone();
+        m.asked = Some(Instant::now());
+        if fresh {
+            let _ = self.cmds.send(Request::Monitor { query });
+        }
+        m.view.clone()
     }
 
     /// The service is installed, running and answering.
@@ -284,6 +318,7 @@ impl ServiceClient {
 struct Worker {
     status: Arc<Status>,
     remote: Arc<Mutex<Remote>>,
+    monitor: Arc<Mutex<MonitorWant>>,
     log_from: u64,
     on_log: Box<dyn Fn(&str) + Send>,
     wake: Box<dyn Fn() + Send>,
@@ -292,13 +327,27 @@ struct Worker {
 impl Worker {
     fn run(mut self, rx: mpsc::Receiver<Request>) {
         loop {
-            let wait = if self.remote.lock().unwrap().busy { Duration::from_millis(500) } else { Duration::from_secs(2) };
+            let watched = self.monitor_wanted();
+            let wait = if self.remote.lock().unwrap().busy {
+                Duration::from_millis(500)
+            } else if watched {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(2)
+            };
             match rx.recv_timeout(wait) {
+                Ok(Request::Monitor { .. }) => {
+                    self.fetch_monitor();
+                    continue; // a new selection: no status round needed
+                }
                 Ok(cmd) => self.send(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.poll();
+            if self.monitor_wanted() {
+                self.fetch_monitor();
+            }
             let done = {
                 let mut r = self.remote.lock().unwrap();
                 std::mem::take(&mut r.pending)
@@ -306,6 +355,18 @@ impl Worker {
             if done {
                 (self.wake)();
             }
+        }
+    }
+
+    fn monitor_wanted(&self) -> bool {
+        self.monitor.lock().unwrap().asked.is_some_and(|t| t.elapsed() < MONITOR_IDLE)
+    }
+
+    fn fetch_monitor(&mut self) {
+        let query = self.monitor.lock().unwrap().query.clone();
+        if let Ok(Response::Monitor(v)) = request(&Request::Monitor { query }) {
+            self.monitor.lock().unwrap().view = Some(v);
+            (self.wake)();
         }
     }
 
@@ -410,6 +471,10 @@ mod tests {
                 assert_eq!(s.logs, vec!["halo".to_string()]);
                 assert_eq!(s.log_next, 1);
             }
+            r => panic!("{r:?}"),
+        }
+        match ask(Request::Monitor { query: MonitorQuery::default() }) {
+            Response::Monitor(v) => assert!(v.apps.is_empty()),
             r => panic!("{r:?}"),
         }
         // Proxy mode is not the service's job.

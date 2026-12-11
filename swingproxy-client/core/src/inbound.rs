@@ -1,7 +1,9 @@
 //! Local proxy: SOCKS5 (CONNECT + UDP ASSOCIATE) and HTTP (CONNECT + plain)
 //! on the same port. The first byte decides which protocol is spoken.
 
+use crate::monitor::{Counted, Proto, Route, Source, Tracked};
 use crate::router::Router;
+use std::collections::HashMap;
 use swingproxy_protocol::{UdpSender, UdpSession};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -45,7 +47,9 @@ async fn handle(s: TcpStream, router: Arc<Router>) -> io::Result<()> {
     if s.peek(&mut first).await? == 0 {
         return Ok(());
     }
-    if first[0] == 5 { socks5(s, router).await } else { http(s, router).await }
+    // Who is behind it (for the connection monitor): known once bytes arrive.
+    let src = router.monitor.source(s.peer_addr()?);
+    if first[0] == 5 { socks5(s, router, src).await } else { http(s, router, src).await }
 }
 
 fn socks_reply_code(e: &io::Error) -> u8 {
@@ -76,7 +80,7 @@ async fn read_socks_addr(s: &mut TcpStream, atyp: u8) -> io::Result<Addr> {
     Addr::decode(&buf).map(|(a, _)| a).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-async fn socks5(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
+async fn socks5(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Result<()> {
     let mut hdr = [0u8; 2];
     s.read_exact(&mut hdr).await?;
     let mut methods = vec![0u8; hdr[1] as usize];
@@ -107,9 +111,10 @@ async fn socks5(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
     let addr = read_socks_addr(&mut s, req[3]).await?;
     match req[1] {
         1 => match router.open_tcp(&addr).await {
-            Ok(mut ms) => {
+            Ok((mut ms, route)) => {
                 s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-                let _ = tokio::io::copy_bidirectional_with_sizes(&mut s, &mut ms, 64 * 1024, 64 * 1024).await;
+                let t = router.monitor.open(&src, &addr, Proto::Tcp, route);
+                let _ = tokio::io::copy_bidirectional_with_sizes(&mut Counted::new(&mut s, &t), &mut ms, 64 * 1024, 64 * 1024).await;
                 Ok(())
             }
             Err(e) => {
@@ -118,7 +123,7 @@ async fn socks5(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
                 Ok(())
             }
         },
-        3 => udp_associate(s, router).await,
+        3 => udp_associate(s, router, src).await,
         _ => {
             s.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             Ok(())
@@ -126,7 +131,7 @@ async fn socks5(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
     }
 }
 
-async fn udp_associate(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
+async fn udp_associate(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Result<()> {
     let local_ip = s.local_addr()?.ip();
     let peer_ip = s.peer_addr()?.ip();
     let udp = UdpSocket::bind(SocketAddr::new(local_ip, 0)).await?;
@@ -142,6 +147,7 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> 
     let mut client: Option<SocketAddr> = None;
     let (mut buf, mut b4, mut b6) = (vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]);
     let mut ctl = [0u8; 64];
+    let mut seen = UdpSeen::default();
     loop {
         tokio::select! {
             r = s.read(&mut ctl) => match r {
@@ -153,7 +159,8 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> 
                 if !from_client(from, peer_ip) { continue; }
                 client = Some(from);
                 let Some((dst, data)) = parse_udp_request(&buf[..n]) else { continue };
-                if let Some(d) = router.direct_for(&dst) {
+                if let Some((d, why)) = router.direct_for(&dst) {
+                    seen.sent(&router, &src, &dst, why, data.len());
                     let Ok(addrs) = d.resolve(&dst).await else { continue };
                     let a = addrs[0];
                     let slot = if a.is_ipv4() { &mut out4 } else { &mut out6 };
@@ -164,6 +171,7 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> 
                         let _ = sock.send_to(data, a).await;
                     }
                 } else {
+                    seen.sent(&router, &src, &dst, Route::Vpn, data.len());
                     if sender.is_none() {
                         match router.open_udp().await {
                             Ok(x) => {
@@ -183,24 +191,59 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> 
                 }
             }
             m = recv_sess(&mut sess) => match m {
-                Some((src, data)) => if let Some(c) = client {
-                    let _ = udp.send_to(&udp_reply(&src, &data), c).await;
+                Some((from, data)) => if let Some(c) = client {
+                    seen.got(&from.to_string(), &[Route::Vpn], data.len());
+                    let _ = udp.send_to(&udp_reply(&from, &data), c).await;
                 },
                 None => { sess = None; sender = None; }
             },
             r = recv_opt(out4.as_ref(), &mut b4) => {
-                if let (Ok((n, src)), Some(c)) = (r, client) {
-                    let _ = udp.send_to(&udp_reply(&Addr::Socket(src), &b4[..n]), c).await;
+                if let (Ok((n, from)), Some(c)) = (r, client) {
+                    seen.got(&from.to_string(), &[Route::Split, Route::Fallback], n);
+                    let _ = udp.send_to(&udp_reply(&Addr::Socket(from), &b4[..n]), c).await;
                 }
             }
             r = recv_opt(out6.as_ref(), &mut b6) => {
-                if let (Ok((n, src)), Some(c)) = (r, client) {
-                    let _ = udp.send_to(&udp_reply(&Addr::Socket(src), &b6[..n]), c).await;
+                if let (Ok((n, from)), Some(c)) = (r, client) {
+                    seen.got(&from.to_string(), &[Route::Split, Route::Fallback], n);
+                    let _ = udp.send_to(&udp_reply(&Addr::Socket(from), &b6[..n]), c).await;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// UDP destinations of one association, for the connection monitor.
+#[derive(Default)]
+struct UdpSeen {
+    map: HashMap<(String, Route), Tracked>,
+    last: Option<(String, Route)>,
+}
+
+/// Destinations tracked per association (a client spraying more is rare).
+const UDP_SEEN_MAX: usize = 256;
+
+impl UdpSeen {
+    fn sent(&mut self, router: &Router, src: &Source, dst: &Addr, route: Route, n: usize) {
+        let key = (dst.to_string(), route);
+        if !self.map.contains_key(&key) && self.map.len() < UDP_SEEN_MAX {
+            self.map.insert(key.clone(), router.monitor.open(src, dst, Proto::Udp, route));
+        }
+        if let Some(t) = self.map.get(&key) {
+            t.up(n);
+            self.last = Some(key);
+        }
+    }
+
+    /// A reply from `from`; counted to the last destination if it answers
+    /// from another address (a name resolved to an IP, a server switching).
+    fn got(&self, from: &str, routes: &[Route], n: usize) {
+        let t = routes.iter().find_map(|r| self.map.get(&(from.to_string(), *r)));
+        if let Some(t) = t.or_else(|| self.last.as_ref().and_then(|k| self.map.get(k))) {
+            t.down(n);
+        }
+    }
 }
 
 async fn recv_sess(s: &mut Option<UdpSession>) -> Option<(Addr, bytes::Bytes)> {
@@ -265,7 +308,7 @@ pub fn parse_host_port(s: &str, default_port: u16) -> Option<Addr> {
     })
 }
 
-async fn http(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
+async fn http(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Result<()> {
     let mut buf = Vec::with_capacity(4096);
     let head_end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -296,12 +339,14 @@ async fn http(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
             return s.write_all(BAD_REQUEST).await;
         };
         match router.open_tcp(&addr).await {
-            Ok(mut ms) => {
+            Ok((mut ms, route)) => {
                 s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+                let t = router.monitor.open(&src, &addr, Proto::Tcp, route);
                 if !rest.is_empty() {
+                    t.up(rest.len());
                     ms.write_all(&rest).await?;
                 }
-                let _ = tokio::io::copy_bidirectional_with_sizes(&mut s, &mut ms, 64 * 1024, 64 * 1024).await;
+                let _ = tokio::io::copy_bidirectional_with_sizes(&mut Counted::new(&mut s, &t), &mut ms, 64 * 1024, 64 * 1024).await;
             }
             Err(e) => {
                 tracing::debug!(target = %addr, "open failed: {e}");
@@ -337,12 +382,14 @@ async fn http(mut s: TcpStream, router: Arc<Router>) -> io::Result<()> {
     // One request per connection keeps the relay simple and correct.
     out.push_str("Connection: close\r\n\r\n");
     match router.open_tcp(&addr).await {
-        Ok(mut ms) => {
+        Ok((mut ms, route)) => {
+            let t = router.monitor.open(&src, &addr, Proto::Tcp, route);
+            t.up(out.len() + rest.len());
             ms.write_all(out.as_bytes()).await?;
             if !rest.is_empty() {
                 ms.write_all(&rest).await?;
             }
-            let _ = tokio::io::copy_bidirectional_with_sizes(&mut s, &mut ms, 64 * 1024, 64 * 1024).await;
+            let _ = tokio::io::copy_bidirectional_with_sizes(&mut Counted::new(&mut s, &t), &mut ms, 64 * 1024, 64 * 1024).await;
         }
         Err(e) => {
             tracing::debug!(target = %addr, "open failed: {e}");

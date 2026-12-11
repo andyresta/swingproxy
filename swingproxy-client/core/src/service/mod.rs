@@ -9,6 +9,7 @@
 
 use crate::config::{ClientConfig, Mode};
 use crate::engine::{Engine, Phase};
+use crate::monitor::{MonitorQuery, MonitorView};
 use crate::tunnel::EchState;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -32,6 +33,8 @@ pub enum Request {
     Stop,
     /// State, plus log lines numbered `log_from` and later.
     Status { log_from: u64 },
+    /// The connection monitor (which app goes where).
+    Monitor { query: MonitorQuery },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +43,7 @@ pub enum Response {
     Ok,
     Error(String),
     Status(Snapshot),
+    Monitor(MonitorView),
 }
 
 /// What the app shows, as seen by the service.
@@ -111,6 +115,11 @@ pub fn handle(engine: &Mutex<Engine>, logs: &LogRing, req: Request) -> Response 
             Response::Ok
         }
         Request::Status { log_from } => Response::Status(Snapshot::of(&engine, logs, log_from)),
+        Request::Monitor { query } => {
+            let monitor = engine.monitor();
+            drop(engine); // the view takes a moment: do not hold up start/stop
+            Response::Monitor(monitor.view(&query))
+        }
     }
 }
 
@@ -165,7 +174,8 @@ mod tests {
     #[test]
     fn protocol_round_trip() {
         let cfg = ClientConfig { mode: Mode::Tun, ..ClientConfig::default() };
-        for req in [Request::Start { config: cfg }, Request::Stop, Request::Status { log_from: 7 }] {
+        let monitor = Request::Monitor { query: MonitorQuery { app: Some("chrome.exe".into()) } };
+        for req in [Request::Start { config: cfg }, Request::Stop, Request::Status { log_from: 7 }, monitor] {
             let text = serde_json::to_string(&req).unwrap();
             assert!(!text.contains('\n'));
             let back: Request = serde_json::from_str(&text).unwrap();

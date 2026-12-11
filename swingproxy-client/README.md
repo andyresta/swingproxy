@@ -197,6 +197,30 @@ milik user); jendela tetap jalan. Di Linux, ikon tray memakai StatusNotifierItem
 (D-Bus): langsung tampil di KDE, XFCE, Cinnamon, dan GNOME bawaan Ubuntu. GNOME polos butuh ekstensi
 *AppIndicator and KStatusNotifierItem Support*. Tanpa tray, menutup jendela akan keluar seperti biasa.
 
+## Monitor koneksi
+
+Tombol grafik batang di kanan atas (sebelah roda gigi) membuka jendela **Monitor koneksi**:
+
+- Daftar **aplikasi/layanan** diurutkan dari data terbesar, 20 per halaman (Sebelumnya /
+  Berikutnya), dengan pencarian dan pilihan "hanya yang sedang aktif". Kolomnya: jalur, unduh,
+  unggah, total, kecepatan, dan koneksi (aktif / total).
+- Klik satu aplikasi untuk melihat **tujuannya**: domain atau IP dan port, TCP/UDP, jalur, data,
+  kecepatan, dan kapan terakhir dipakai. Diperbarui tiap detik.
+- **Jalur**: `VPN` (lewat server), `Split tunnel` (langsung karena aturan), `Langsung (VPN putus)`
+  (fallback mode proxy). `via proxy` berarti aplikasinya memakai proxy lokal sendiri; tanpa itu,
+  koneksi ditangkap TUN (mode VPN penuh).
+- **Nama aplikasi** baru tersedia di Windows: diambil dari tabel koneksi Windows (PID), lalu nama
+  program. Untuk `svchost.exe`, nama layanannya ikut ditampilkan, misalnya
+  `svchost.exe · Windows Update`. Di macOS/Linux, sementara semua tampil sebagai "Tidak diketahui".
+- **Privasi**: data hanya ada di memori, dimulai ulang tiap kali tersambung, tidak ditulis ke
+  file, dan tidak dikirim ke mana pun. Isi trafik (HTTPS) tidak dibaca.
+- Tidak tercatat: aturan split tunnel berupa IP/rentang IP (dilewatkan langsung oleh sistem,
+  tidak lewat SwingPRO) dan trafik koneksi tunnel itu sendiri.
+- Ringan: byte dihitung dengan penghitung atomik. Nama aplikasi dicari di thread terpisah,
+  bertahap, setelah koneksi berjalan. Data hanya dikirim ke jendela selama jendela itu terbuka.
+- Di mode VPN penuh, tun2proxy memberi tahu socket asal tiap koneksi lewat patch kecil
+  (`vendor/tun2proxy`, lihat `VENDORED.md`). Data yang lewat tidak diubah.
+
 ## Kecepatan: buka koneksi tanpa bolak-balik ekstra (sejak 0.2.2)
 
 Saat membuka koneksi baru lewat tunnel, client langsung mengirim permintaan buka (`OPEN_TCP`)
@@ -250,6 +274,9 @@ Encrypted ClientHello**.
   cepat (alamat server dicoba paralel, jaringan yang memblokir ECH diingat, waktu tiap tahap di
   Log); macOS: DNS yang diisi manual ikut diarahkan ke VPN (split tunnel domain dan WhatsApp);
   installer tidak lagi tertahan di "Preparing to Install".
+- Berikutnya: monitor koneksi (aplikasi → tujuan, data, jalur, salin record, cek status). Mode VPN
+  penuh kini meneruskan penutupan koneksi dari server ke aplikasi dengan segera. Sebelumnya, karena
+  bug di ipstack, aplikasi bisa menunggu sampai batas waktu sesi (2–10 menit).
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
@@ -266,7 +293,9 @@ core/src/
   engine.rs    start/stop + status (dipakai GUI dan CLI)
   privilege.rs cek admin/root, relaunch sebagai Administrator (UAC / dialog password macOS / pkexec)
   service/     protokol aplikasi <-> layanan; Windows: named pipe (server + klien)
+  monitor/     monitor koneksi: aplikasi -> tujuan, data, jalur; Windows: PID -> program/layanan
 cli/           swingpro-cli
 app/           swingpro (UI egui)
 svc/           swingpro-svc (layanan Windows untuk mode VPN penuh tanpa admin)
+vendor/        tun2proxy 0.8.7 (patch kecil untuk monitor koneksi) dan ipstack 1.0.1 (perbaikan penutupan koneksi)
 ```

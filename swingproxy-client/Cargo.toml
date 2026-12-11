@@ -12,3 +12,9 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# tun2proxy with a small hook for the connection monitor (see vendor/tun2proxy/VENDORED.md)
+[patch.crates-io]
+tun2proxy = { path = "vendor/tun2proxy" }
+# ipstack (tun2proxy's TCP stack) with a fix for connection close (see vendor/ipstack/VENDORED.md)
+ipstack = { path = "vendor/ipstack" }

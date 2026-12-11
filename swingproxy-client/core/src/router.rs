@@ -2,6 +2,7 @@
 //! directly over the normal network (split tunnel rules, fallback).
 
 use crate::direct::DirectNet;
+use crate::monitor::{Monitor, Route};
 use crate::rules::Rules;
 use crate::tunnel::{Tunnel, is_rejected};
 use std::io;
@@ -18,6 +19,8 @@ pub struct Router {
     /// Only for proxy mode: in TUN mode the engine takes the TUN down instead.
     pub fallback: bool,
     pub rules: Rules,
+    /// Which app goes where (the connection monitor).
+    pub monitor: Arc<Monitor>,
     /// How to reach the normal network right now; `None` = not possible
     /// (TUN active but the physical interface is unknown).
     direct: RwLock<Option<DirectNet>>,
@@ -30,8 +33,8 @@ pub enum Conn {
 }
 
 impl Router {
-    pub fn new(tunnel: Arc<Tunnel>, fallback: bool, rules: Rules) -> Router {
-        Router { tunnel, fallback, rules, direct: RwLock::new(Some(DirectNet::plain())) }
+    pub fn new(tunnel: Arc<Tunnel>, fallback: bool, rules: Rules, monitor: Arc<Monitor>) -> Router {
+        Router { tunnel, fallback, rules, monitor, direct: RwLock::new(Some(DirectNet::plain())) }
     }
 
     pub fn set_direct(&self, d: Option<DirectNet>) {
@@ -46,22 +49,28 @@ impl Router {
         self.tunnel.try_current().is_none()
     }
 
-    /// Direct connection to use for `target`, if it should not use the tunnel.
-    pub fn direct_for(&self, target: &Addr) -> Option<DirectNet> {
-        let by_rule = self.rules.go_direct(target);
-        let by_fallback = self.fallback && self.tunnel_down();
-        if by_rule || by_fallback { self.direct() } else { None }
+    /// Direct connection to use for `target` and why, if it should not use the tunnel.
+    pub fn direct_for(&self, target: &Addr) -> Option<(DirectNet, Route)> {
+        let why = if self.rules.go_direct(target) {
+            Route::Split
+        } else if self.fallback && self.tunnel_down() {
+            Route::Fallback
+        } else {
+            return None;
+        };
+        self.direct().map(|d| (d, why))
     }
 
-    pub async fn open_tcp(&self, target: &Addr) -> io::Result<Conn> {
-        if let Some(d) = self.direct_for(target) {
+    /// Connects to `target`; also says which way it went.
+    pub async fn open_tcp(&self, target: &Addr) -> io::Result<(Conn, Route)> {
+        if let Some((d, why)) = self.direct_for(target) {
             tracing::debug!(%target, "direct");
-            return d.tcp(target).await.map(Conn::Direct);
+            return d.tcp(target).await.map(|s| (Conn::Direct(s), why));
         }
         match self.tunnel.open_tcp(target).await {
-            Ok(s) => Ok(Conn::Tunnel(s)),
+            Ok(s) => Ok((Conn::Tunnel(s), Route::Vpn)),
             Err(e) if !is_rejected(&e) && self.fallback && self.tunnel_down() => match self.direct() {
-                Some(d) => d.tcp(target).await.map(Conn::Direct),
+                Some(d) => d.tcp(target).await.map(|s| (Conn::Direct(s), Route::Fallback)),
                 None => Err(e),
             },
             Err(e) => Err(e),

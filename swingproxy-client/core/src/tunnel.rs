@@ -138,7 +138,7 @@ fn roots() -> rustls::RootCertStore {
     roots
 }
 
-fn tls_connector() -> TlsConnector {
+pub(crate) fn tls_connector() -> TlsConnector {
     #[allow(deprecated)] // ring provider: no cmake/nasm needed on any OS
     let provider = rustls::crypto::ring::default_provider();
     let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))

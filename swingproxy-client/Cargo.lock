@@ -1965,8 +1965,6 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 [[package]]
 name = "ipstack"
 version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e889a45c1ce3e97268ad2249951528563ec1d02a120fecbd4db690beac34f7fd"
 dependencies = [
  "ahash",
  "etherparse",
@@ -3867,7 +3865,9 @@ dependencies = [
  "anyhow",
  "bytes",
  "directories",
+ "etherparse",
  "futures-util",
+ "ipstack",
  "libc",
  "netdev",
  "rustls",
@@ -4387,8 +4387,6 @@ dependencies = [
 [[package]]
 name = "tun2proxy"
 version = "0.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62fe12ec15b4555ef3068d1082e5fab7d366bd65ba59127990cb917ed5a1f2e0"
 dependencies = [
  "android_logger",
  "async-trait",

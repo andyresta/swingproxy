@@ -3,6 +3,7 @@
 
 mod backend;
 mod logbuf;
+mod monitor_ui;
 mod single;
 mod theme;
 mod tray;
@@ -48,6 +49,8 @@ struct App {
     cmds: Receiver<Cmd>,
     /// Closing for real (Keluar, relaunch as Administrator), not to the tray.
     quitting: bool,
+    /// The connection monitor window.
+    monitor: monitor_ui::MonitorWin,
     /// macOS / Linux: answer of the password dialog (it runs on its own thread).
     #[cfg(unix)]
     elevating: Option<Receiver<Result<(), String>>>,
@@ -127,6 +130,7 @@ impl App {
             tray,
             cmds,
             quitting: false,
+            monitor: monitor_ui::MonitorWin::default(),
             #[cfg(unix)]
             elevating: None,
         };
@@ -307,6 +311,9 @@ impl App {
                 if widgets::gear_button(ui, p).clicked() {
                     self.notice = None;
                     self.page = Page::Settings;
+                }
+                if widgets::chart_button(ui, p).clicked() {
+                    self.monitor.open = true;
                 }
             });
         });
@@ -641,11 +648,25 @@ impl eframe::App for App {
                 Page::Settings => self.settings(ui, &p, busy),
             }
         });
+        // "Cek status" goes through our own local proxy, while connected.
+        // (A proxy open to the network, 0.0.0.0, is still reached on this machine.)
+        let proxy = busy.then(|| self.cfg.listen.parse::<std::net::SocketAddr>().ok()).flatten().map(|mut a| {
+            if a.ip().is_unspecified() {
+                a.set_ip(if a.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+            }
+            a
+        });
+        self.monitor.show(ui.ctx(), &self.engine, app_icon(), proxy);
     }
 }
 
 fn icon() -> egui::IconData {
     egui::IconData { rgba: tray::logo_rgba(64, [79, 70, 229]), width: 64, height: 64 }
+}
+
+fn app_icon() -> Arc<egui::IconData> {
+    static ICON: std::sync::OnceLock<Arc<egui::IconData>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Arc::new(icon())).clone()
 }
 
 fn main() -> eframe::Result {
