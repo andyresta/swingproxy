@@ -185,6 +185,9 @@ pub async fn run(
             }
         }
     };
+    // macOS: DNS relay on 127.0.0.1:53 (dns_relay.rs), stopped after DNS is put back.
+    #[cfg(target_os = "macos")]
+    let relay_stop = stop.child_token();
     #[cfg(target_os = "macos")]
     let net = {
         // Wait for the utun to exist, then route into it.
@@ -199,6 +202,8 @@ pub async fn run(
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
+        // Before DNS is taken over: the system is pointed at the relay only if it runs.
+        crate::macnet::set_relay(crate::dns_relay::start(relay_stop.clone()).await.is_some());
         let (b, p) = (bypass.clone(), phys.clone());
         match tokio::task::spawn_blocking(move || crate::macnet::NetSetup::apply(&tun, b, p.as_ref())).await {
             Ok(Ok(n)) => Arc::new(std::sync::Mutex::new(n)),
@@ -272,7 +277,12 @@ pub async fn run(
     drop(net);
     // Last reference: routes and DNS are put back here.
     #[cfg(target_os = "macos")]
-    let _ = tokio::task::spawn_blocking(move || drop(net)).await;
+    {
+        let _ = tokio::task::spawn_blocking(move || drop(net)).await;
+        // DNS points at the network again: the relay can go.
+        relay_stop.cancel();
+        crate::macnet::set_relay(false);
+    }
     let _ = &mut last;
     result?;
     tracing::info!("TUN mode stopped, network settings restored");

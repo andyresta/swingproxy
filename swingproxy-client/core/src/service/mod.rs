@@ -1,7 +1,8 @@
 //! Full VPN mode without running the app as Administrator.
 //!
 //! A background service (Windows: `swingpro-svc.exe`, installed by the
-//! installer, runs as SYSTEM) owns the TUN, routes and DNS. The app runs as
+//! installer, runs as SYSTEM; macOS: `swingpro --helper`, started by the app
+//! through the password dialog, runs as root) owns the TUN, routes and DNS. The app runs as
 //! the normal user and only asks it to connect, disconnect and report status.
 //!
 //! Protocol: one JSON request line per connection, one JSON response line
@@ -21,6 +22,16 @@ use std::sync::atomic::Ordering;
 mod pipe;
 #[cfg(windows)]
 pub use pipe::*;
+
+#[cfg(target_os = "macos")]
+mod unix;
+#[cfg(target_os = "macos")]
+pub use unix::*;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod client;
+#[cfg(any(windows, target_os = "macos"))]
+pub use client::*;
 
 /// The Windows service's name (also its key in the service manager).
 pub const SERVICE_NAME: &str = "SwingPRO";
