@@ -66,12 +66,19 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Run]
 ; Install (or update) and start the SwingPRO service.
 Filename: "{app}\{#SvcExe}"; Parameters: "install"; StatusMsg: "Memasang layanan SwingPRO..."; Flags: runhidden waituntilterminated
+; "Jadikan jumper": other PCs may reach SwingPRO on TCP 45445 (and find it by a UDP 45445 search) (only swingpro.exe;
+; SwingPRO itself accepts only local/private networks unless told otherwise).
+; Deleted first so an update does not add it twice.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SwingPRO Jumper"""; StatusMsg: "Mengizinkan port jumper di firewall..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SwingPRO Jumper"" dir=in action=allow protocol=TCP localport=45445 program=""{app}\{#AppExe}"" profile=any"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SwingPRO Jumper"" dir=in action=allow protocol=UDP localport=45445 program=""{app}\{#AppExe}"" profile=any"; Flags: runhidden waituntilterminated
 ; Start as the normal user: full VPN mode goes through the service.
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 ; Disconnects (restoring routes/DNS), stops and removes the service.
 Filename: "{app}\{#SvcExe}"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "SwingPROService"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SwingPRO Jumper"""; Flags: runhidden waituntilterminated; RunOnceId: "SwingPROFirewall"
 
 [Code]
 // Stops a running SwingPRO before files are replaced or removed.

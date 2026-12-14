@@ -183,6 +183,15 @@ tls_key = "/etc/letsencrypt/live/vpn.domainanda.com/privkey.pem"
 User `swingproxy` perlu izin membaca file sertifikat itu, dan service harus di-restart setiap kali
 sertifikat diperpanjang (`certbot renew --deploy-hook "systemctl restart swingproxy-server"`).
 
+## Jumper Cloud
+
+Server juga menjadi titik temu **Jumper Cloud** di aplikasi SwingPRO: PC yang dijadikan jumper dan PC
+yang memakainya sama-sama tersambung ke server ini (link yang sama), lalu server menyambungkan
+keduanya. Tidak ada port atau pengaturan baru. Server hanya meneruskan byte; kedua PC memakai TLS
+dengan kunci mereka sendiri di dalamnya, jadi server tidak bisa membaca atau mengubah isinya. Hanya
+perangkat yang punya link server ini yang bisa memakainya. Log menampilkan `jumper cloud online` /
+`offline` per PC jumper.
+
 ## Struktur kode
 
 ```
@@ -191,6 +200,7 @@ protocol/        protokol bersama (juga dipakai client)
   frame.rs       format frame
   mux.rs         multiplexing + flow control
   ws.rs          menjalankan mux di atas WebSocket (+ keep-alive)
+  hub.rs         relay Jumper Cloud: mempertemukan dua perangkat (isi tetap terenkripsi antar-PC)
 src/
   main.rs        CLI: init, run, device, nginx
   server.rs      terima koneksi, autentikasi, halaman 404 kamuflase

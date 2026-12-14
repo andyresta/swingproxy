@@ -185,3 +185,19 @@ pub fn back_button(ui: &mut Ui, p: &Pal) -> Response {
     painter.line(vec![c + vec2(-1.0, -5.0), c + vec2(-6.0, 0.0), c + vec2(-1.0, 5.0)], s);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Kembali")
 }
+
+/// Bar chart icon button (opens the connection monitor).
+pub fn chart_button(ui: &mut Ui, p: &Pal) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 8.0, p.border);
+    }
+    let base = rect.center().y + 8.0;
+    for (i, h) in [7.0, 15.0, 11.0].into_iter().enumerate() {
+        let x = rect.center().x - 7.0 + i as f32 * 7.0;
+        let bar = egui::Rect::from_min_max(pos2(x - 2.2, base - h), pos2(x + 2.2, base));
+        painter.rect_filled(bar, 1.5, p.text);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Monitor koneksi")
+}

@@ -497,6 +497,10 @@ mod imp {
                 return;
             };
             for &(dest, len) in self.bypass.iter().filter(|(d, _)| d.is_ipv4()) {
+                // On this network itself: its own route already avoids the TUN.
+                if phys.is_some_and(|p| p.on_link(dest, len)) {
+                    continue;
+                }
                 let r = BypassRoute { dest, len, gw };
                 match add_bypass(&r) {
                     Ok(()) => self.state.routes.push(r),

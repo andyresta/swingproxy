@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use swingproxy_core::monitor::{MonitorQuery, MonitorView};
 use swingproxy_core::{ClientConfig, Engine, Status};
 
 #[cfg(windows)]
@@ -88,6 +89,18 @@ impl Backend {
             return svc.status();
         }
         self.local.status()
+    }
+
+    /// The connection monitor of the session shown (local or in the service).
+    pub fn monitor_view(&self, query: MonitorQuery) -> Option<MonitorView> {
+        #[cfg(windows)]
+        if let Some(svc) = &self.svc
+            && (self.remote || svc.is_busy())
+            && !self.local.is_busy()
+        {
+            return svc.monitor_view(query);
+        }
+        Some(self.local.monitor().view(&query))
     }
 
     /// Disconnects (wherever it runs) and waits for the network to be restored.

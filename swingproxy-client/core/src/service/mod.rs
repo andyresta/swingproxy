@@ -9,6 +9,7 @@
 
 use crate::config::{ClientConfig, Mode};
 use crate::engine::{Engine, Phase};
+use crate::monitor::{MonitorQuery, MonitorView};
 use crate::tunnel::EchState;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -32,6 +33,8 @@ pub enum Request {
     Stop,
     /// State, plus log lines numbered `log_from` and later.
     Status { log_from: u64 },
+    /// The connection monitor (which app goes where).
+    Monitor { query: MonitorQuery },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +43,7 @@ pub enum Response {
     Ok,
     Error(String),
     Status(Snapshot),
+    Monitor(MonitorView),
 }
 
 /// What the app shows, as seen by the service.
@@ -52,6 +56,15 @@ pub struct Snapshot {
     pub rx: u64,
     pub ech: EchState,
     pub connected_secs: Option<u64>,
+    /// Jumper mode: the jumpers and which are active.
+    #[serde(default)]
+    pub jumpers: Vec<crate::jumper::pool::JumperStatus>,
+    /// Mix: the VPN is down and the jumpers carry the traffic.
+    #[serde(default)]
+    pub backup: bool,
+    /// Mix: destinations sent to jumpers because the VPN could not reach them.
+    #[serde(default)]
+    pub remembered: usize,
     pub logs: Vec<String>,
     /// Number of the next log line (the `log_from` of the next request).
     pub log_next: u64,
@@ -68,6 +81,9 @@ impl Snapshot {
             rx: s.counters.rx.load(Ordering::Relaxed),
             ech: s.ech.get(),
             connected_secs: s.connected_for().map(|d| d.as_secs()),
+            jumpers: s.jumpers(),
+            backup: s.on_backup(),
+            remembered: s.remembered(),
             logs,
             log_next,
         }
@@ -111,6 +127,11 @@ pub fn handle(engine: &Mutex<Engine>, logs: &LogRing, req: Request) -> Response 
             Response::Ok
         }
         Request::Status { log_from } => Response::Status(Snapshot::of(&engine, logs, log_from)),
+        Request::Monitor { query } => {
+            let monitor = engine.monitor();
+            drop(engine); // the view takes a moment: do not hold up start/stop
+            Response::Monitor(monitor.view(&query))
+        }
     }
 }
 
@@ -165,7 +186,8 @@ mod tests {
     #[test]
     fn protocol_round_trip() {
         let cfg = ClientConfig { mode: Mode::Tun, ..ClientConfig::default() };
-        for req in [Request::Start { config: cfg }, Request::Stop, Request::Status { log_from: 7 }] {
+        let monitor = Request::Monitor { query: MonitorQuery { app: Some("chrome.exe".into()) } };
+        for req in [Request::Start { config: cfg }, Request::Stop, Request::Status { log_from: 7 }, monitor] {
             let text = serde_json::to_string(&req).unwrap();
             assert!(!text.contains('\n'));
             let back: Request = serde_json::from_str(&text).unwrap();
@@ -178,6 +200,9 @@ mod tests {
             rx: 2,
             ech: EchState::Retrying,
             connected_secs: Some(5),
+            jumpers: vec![crate::jumper::pool::JumperStatus { addr: "10.0.0.1".into(), alive: Some(true), ..Default::default() }],
+            backup: true,
+            remembered: 3,
             logs: vec!["x".into()],
             log_next: 9,
         };

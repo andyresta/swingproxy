@@ -9,7 +9,10 @@ pub mod inbound;
 pub mod link;
 #[cfg(any(target_os = "macos", test))]
 pub mod macnet;
+pub mod monitor;
 pub mod privilege;
+pub mod probe;
+pub mod jumper;
 pub mod router;
 pub mod rules;
 pub mod service;
@@ -18,7 +21,7 @@ pub mod tunnel;
 #[cfg(windows)]
 pub mod winnet;
 
-pub use config::{ClientConfig, Mode};
+pub use config::{ClientConfig, Mode, RouteMode};
 pub use engine::{Engine, Phase, Status};
 pub use link::Endpoint;
 pub use tunnel::EchState;

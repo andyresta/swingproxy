@@ -25,6 +25,14 @@ tun2proxy = { version = "0.8", default-features = false }
 webpki-roots = "1"
 netdev = "0.48"
 socket2 = { version = "0.6", features = ["all"] }
+# Jumper node: its own self-signed certificate for https:// (pinned by the PCs that use it)
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+# tests/tun_close.rs: the TCP stack of full VPN mode, on an in-memory device
+ipstack = "1"
+etherparse = { version = "0.20", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -33,5 +41,5 @@ libc = "0.2"
 system-configuration = "0.8"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Console", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Rpc", "Win32_System_Services"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Console", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Rpc", "Win32_System_Services", "Win32_System_Threading"] }
 windows-service = "0.8"
