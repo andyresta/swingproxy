@@ -366,9 +366,12 @@ Encrypted ClientHello**.
   cepat (alamat server dicoba paralel, jaringan yang memblokir ECH diingat, waktu tiap tahap di
   Log); macOS: DNS yang diisi manual ikut diarahkan ke VPN (split tunnel domain dan WhatsApp);
   installer tidak lagi tertahan di "Preparing to Install".
-- Berikutnya: monitor koneksi (aplikasi → tujuan, data, jalur, salin record, cek status). Mode VPN
-  penuh kini meneruskan penutupan koneksi dari server ke aplikasi dengan segera. Sebelumnya, karena
-  bug di ipstack, aplikasi bisa menunggu sampai batas waktu sesi (2–10 menit).
+- ✅ 0.2.8: Jumper Local dan Jumper Cloud (pasangan dengan kode, lewat VPS yang sama, terenkripsi
+  ujung ke ujung, bisa dicabut); jalur VPN / Jumper / Mix; jumper meneruskan lewat VPN-nya sendiri
+  bila tersambung. Monitor koneksi (aplikasi → tujuan, data, jalur, salin record, cek status). Mode
+  VPN penuh kini meneruskan penutupan koneksi dari server ke aplikasi dengan segera. Sebelumnya,
+  karena bug di ipstack, aplikasi bisa menunggu sampai batas waktu sesi (2–10 menit). Jumper Cloud
+  butuh swingproxy-server terbaru.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
