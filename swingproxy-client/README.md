@@ -380,6 +380,10 @@ Encrypted ClientHello**.
   VPN penuh kini meneruskan penutupan koneksi dari server ke aplikasi dengan segera. Sebelumnya,
   karena bug di ipstack, aplikasi bisa menunggu sampai batas waktu sesi (2–10 menit). Jumper Cloud
   butuh swingproxy-server terbaru.
+- ✅ 0.2.8-1: mode VPN penuh memberi **alamat asli** (DNS dicari lewat VPN dari VPS) sehingga
+  antivirus seperti Kaspersky tidak bingung; alamat sementara 198.18.x.x tetap bisa dipilih lewat
+  **Fake IP** di Pengaturan → Lanjutan. macOS: DNS lewat relay 127.0.0.1 (lookup tidak lagi
+  timeout bila DNS dari DHCP), mode VPN penuh lewat helper root, jendela terbuka lagi dari Dock.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
