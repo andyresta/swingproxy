@@ -5,6 +5,10 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
+; Windows file versions are numbers only: 0.2.8-1 becomes 0.2.8.1 (build-installer.ps1).
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
 #define AppName "SwingPRO"
 #define AppExe "swingpro.exe"
 #define SvcExe "swingpro-svc.exe"
@@ -17,7 +21,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppName}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 VersionInfoProductName={#AppName}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}

@@ -24,8 +24,9 @@ use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, ADDRESS_FAMILY, IpDadStatePreferred, MIB_IPPROTO_NETMGMT, SOCKADDR_INET};
 
-/// The TUN's DNS server: tun2proxy answers every DNS packet that enters the TUN.
-pub const TUN_DNS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+/// The TUN's DNS server: every DNS packet that enters the TUN is answered
+/// (tun2proxy's virtual DNS, or `dns.rs`).
+pub use crate::dns::TUN_DNS;
 /// Private (ULA) IPv6 address of the TUN, so IPv6 traffic can be routed into it.
 const TUN_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd53, 0x5750, 0x524f, 0, 0, 0, 0, 2);
 

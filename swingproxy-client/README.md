@@ -129,9 +129,17 @@ Catatan:
   **"Jalankan sebagai Administrator"**.
 - Perintah layanan (sebagai Administrator): `swingpro-svc install | uninstall | stop | console`.
 - Cara kerja: aplikasi membuat adapter jaringan "SwingPRO" dan mengarahkan semua traffic ke sana.
-  Alamat VPS dikecualikan supaya koneksi tunnel itu sendiri tidak ikut masuk. DNS dijawab lokal
-  dengan alamat sementara (198.18.x.x), lalu nama domain asli diteruskan ke server. Dengan begitu
-  blokir DNS di jaringan lokal tidak berpengaruh.
+  Alamat VPS dikecualikan supaya koneksi tunnel itu sendiri tidak ikut masuk. DNS tidak pernah
+  ditanyakan ke jaringan lokal, jadi blokir DNS di WiFi tidak berpengaruh. Ada dua cara, diatur di
+  Pengaturan → Lanjutan → **Fake IP (alamat sementara)**:
+  - **Mati (bawaan):** pertanyaan DNS dikirim lewat tunnel dan dijawab resolver publik (1.1.1.1,
+    cadangannya 8.8.8.8) dari VPS. Aplikasi mendapat **alamat asli**, sehingga antivirus yang
+    memeriksa alamat tujuan (mis. Kaspersky) tidak bingung. Tiap nama baru butuh satu kali
+    bolak-balik ke VPS. Nama yang masuk aturan split tunnel dicari lewat jaringan biasa, dan alamat
+    yang didapat diingat bersama namanya, jadi aturan per domain tetap berlaku.
+  - **Hidup:** DNS langsung dijawab di PC dengan alamat sementara (198.18.x.x), lalu nama domain
+    asli diteruskan ke server saat tersambung. Paling cepat; `ping`/`nslookup` menampilkan 198.18.x.x.
+  - Command line: `swingpro-cli --fake-ip on|off --save`.
 - Saat aplikasi ditutup atau **Putuskan** diklik, routing dan DNS dikembalikan seperti semula.
 - Jaringan lokal (printer, router, 192.168.x.x) tetap bisa diakses langsung.
 
@@ -372,6 +380,10 @@ Encrypted ClientHello**.
   VPN penuh kini meneruskan penutupan koneksi dari server ke aplikasi dengan segera. Sebelumnya,
   karena bug di ipstack, aplikasi bisa menunggu sampai batas waktu sesi (2–10 menit). Jumper Cloud
   butuh swingproxy-server terbaru.
+- ✅ 0.2.8-1: mode VPN penuh memberi **alamat asli** (DNS dicari lewat VPN dari VPS) sehingga
+  antivirus seperti Kaspersky tidak bingung; alamat sementara 198.18.x.x tetap bisa dipilih lewat
+  **Fake IP** di Pengaturan → Lanjutan. macOS: DNS lewat relay 127.0.0.1 (lookup tidak lagi
+  timeout bila DNS dari DHCP), mode VPN penuh lewat helper root, jendela terbuka lagi dari Dock.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode

@@ -8,7 +8,8 @@
 //! Loopback is reachable from any interface scope (the usual dnscrypt-proxy /
 //! dnsmasq setup on macOS), so the service's DNS becomes 127.0.0.1 and this
 //! relay forwards each query from an unscoped socket to 10.0.0.1, which the
-//! /1 routes carry into the TUN, where tun2proxy answers it.
+//! /1 routes carry into the TUN, where tun2proxy answers it (fake IP) or hands
+//! it to `dns.rs` (real addresses looked up through the tunnel).
 
 use std::net::SocketAddr;
 use std::sync::Arc;

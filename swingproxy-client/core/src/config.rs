@@ -55,6 +55,12 @@ pub struct ClientConfig {
     /// (Windows also asks the Wi-Fi's DNS server, which sees every name).
     #[serde(default = "default_true")]
     pub block_dns_leak: bool,
+    /// Full VPN: answer DNS at once with temporary 198.18.x.x addresses
+    /// ("fake IP"). Off (the default): names are looked up through the tunnel
+    /// and apps get the real addresses (see `dns.rs`). Both keep names away
+    /// from the local network's DNS.
+    #[serde(default)]
+    pub fake_ip: bool,
     /// If the VPN cannot connect (or drops), use the normal network until it
     /// is back, like WARP. Off = never send traffic outside the VPN.
     #[serde(default = "default_true")]
@@ -98,7 +104,7 @@ fn default_listen() -> String {
 
 impl Default for ClientConfig {
     fn default() -> Self {
-        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
+        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fake_ip: false, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
             close_to_tray: true,
             route: RouteMode::Mix,
             jumpers: Vec::new(),

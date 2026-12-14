@@ -197,6 +197,8 @@ pub struct Router {
     /// How to reach the normal network right now; `None` = not possible
     /// (TUN active but the physical interface is unknown).
     direct: RwLock<Option<DirectNet>>,
+    /// Full VPN without fake IP: answers DNS and knows the name behind each address it gave.
+    pub dns: Option<Arc<crate::dns::Resolver>>,
 }
 
 /// A connection to the destination, through the tunnel or direct.
@@ -207,7 +209,25 @@ pub enum Conn {
 
 impl Router {
     pub fn new(up: Upstream, fallback: bool, rules: Rules, monitor: Arc<Monitor>) -> Router {
-        Router { up, fallback, rules, monitor, direct: RwLock::new(Some(DirectNet::plain())) }
+        Router { up, fallback, rules, monitor, direct: RwLock::new(Some(DirectNet::plain())), dns: None }
+    }
+
+    /// Answers DNS itself (full VPN without fake IP), see `dns.rs`.
+    pub fn with_dns(mut self, dns: Option<Arc<crate::dns::Resolver>>) -> Router {
+        self.dns = dns;
+        self
+    }
+
+    /// `target` as shown in the connection monitor: by name when it is an
+    /// address the DNS here gave out.
+    pub fn shown(&self, target: &Addr) -> Addr {
+        self.dns.as_ref().and_then(|d| d.named(target)).unwrap_or_else(|| target.clone())
+    }
+
+    /// For a DNS question about `name`: the normal network to ask, when a split
+    /// tunnel rule keeps that name out of the VPN.
+    pub fn dns_direct(&self, name: &str) -> Option<DirectNet> {
+        if self.rules.go_direct(&Addr::Domain(name.to_string(), 0)) { self.direct() } else { None }
     }
 
     pub fn set_direct(&self, d: Option<DirectNet>) {
@@ -224,7 +244,8 @@ impl Router {
 
     /// Direct connection to use for `target` and why, if it should not use the tunnel.
     pub fn direct_for(&self, target: &Addr) -> Option<(DirectNet, Route)> {
-        let why = if self.rules.go_direct(target) {
+        let named = self.dns.as_ref().and_then(|d| d.named(target));
+        let why = if self.rules.go_direct_named(target, named.as_ref()) {
             Route::Split
         } else if self.fallback && self.tunnel_down() {
             Route::Fallback

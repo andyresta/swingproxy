@@ -14,6 +14,9 @@ TD="swingproxy-client/target"
 PNG="swingproxy-client/app/assets/swingpro.png"
 OUT="dist"
 APP="SwingPRO.app"
+# Bundle versions are numbers only: 0.2.8-1 -> short 0.2.8, build 0.2.8.1.
+SHORT_VER="${VER%%-*}"
+BUNDLE_VER="${VER//-/.}"
 echo "==> SwingPRO $VER (macOS universal)"
 mkdir -p "$OUT"
 
@@ -53,8 +56,8 @@ cat > "$APPDIR/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>SwingPRO</string>
   <key>CFBundleDisplayName</key><string>SwingPRO</string>
   <key>CFBundleIdentifier</key><string>com.swingpro.app</string>
-  <key>CFBundleVersion</key><string>$VER</string>
-  <key>CFBundleShortVersionString</key><string>$VER</string>
+  <key>CFBundleVersion</key><string>$BUNDLE_VER</string>
+  <key>CFBundleShortVersionString</key><string>$SHORT_VER</string>
   <key>CFBundleExecutable</key><string>swingpro</string>
   <key>CFBundleIconFile</key><string>swingpro</string>
   <key>CFBundlePackageType</key><string>APPL</string>

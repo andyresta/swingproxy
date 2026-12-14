@@ -3,6 +3,7 @@
 pub mod config;
 pub mod console;
 pub mod direct;
+pub mod dns;
 #[cfg(target_os = "macos")]
 pub mod dns_relay;
 pub mod doh;

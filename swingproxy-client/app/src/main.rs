@@ -615,6 +615,13 @@ impl App {
                     widgets::switch_row(ui, p, &mut self.cfg.ipv6, "Lewatkan IPv6", "Mode VPN penuh. Mati: aplikasi diarahkan ke IPv4. Hidup: aplikasi boleh memakai IPv6. Keduanya lewat server, tidak bocor.");
                     ui.add_space(8.0);
                     widgets::switch_row(ui, p, &mut self.cfg.block_dns_leak, "Cegah kebocoran DNS", "Mode VPN penuh (Windows): DNS hanya lewat VPN. Matikan kalau aplikasi kantor tidak bisa menemukan servernya.");
+                    ui.add_space(8.0);
+                    let fake_ip_desc = if self.cfg.fake_ip {
+                        "Mode VPN penuh: DNS langsung dijawab dengan alamat sementara 198.18.x.x, nama situs dicari oleh server saat tersambung. Paling cepat, tapi antivirus (mis. Kaspersky) bisa bingung."
+                    } else {
+                        "Mode VPN penuh: nama situs dicari lewat VPN (dari server) dan aplikasi mendapat alamat asli. Cocok dengan antivirus; tiap situs baru sedikit lebih lama."
+                    };
+                    widgets::switch_row(ui, p, &mut self.cfg.fake_ip, "Fake IP (alamat sementara)", fake_ip_desc);
                 });
             });
 

@@ -8,6 +8,9 @@ Set-Location $client
 # Version from the workspace Cargo.toml ([workspace.package] version = "x.y.z").
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 Write-Host "==> SwingPRO $version"
+# Windows file version: numbers only (0.2.8-1 -> 0.2.8.1).
+$fileVersion = ($version -replace '-', '.') -replace '[^0-9.]', ''
+
 
 $wintun = Join-Path $PSScriptRoot 'wintun.dll'
 if (-not (Test-Path $wintun)) {
@@ -25,7 +28,7 @@ cargo build --release -p swingproxy-app -p swingproxy-cli -p swingproxy-svc
 if ($LASTEXITCODE -ne 0) { throw 'cargo build gagal' }
 
 Write-Host "==> Inno Setup: $iscc"
-& $iscc /Q "/DAppVersion=$version" (Join-Path $PSScriptRoot 'swingpro.iss')
+& $iscc /Q "/DAppVersion=$version" "/DFileVersion=$fileVersion" (Join-Path $PSScriptRoot 'swingpro.iss')
 if ($LASTEXITCODE -ne 0) { throw 'ISCC gagal' }
 
 $out = Join-Path (Split-Path $client -Parent) "dist\SwingPRO-Setup-$version.exe"

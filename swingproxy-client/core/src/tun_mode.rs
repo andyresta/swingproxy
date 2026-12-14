@@ -30,6 +30,10 @@ pub struct TunOptions {
     pub ipv6: bool,
     /// Windows: block DNS outside the VPN.
     pub block_dns_leak: bool,
+    /// DNS answered with temporary 198.18.x.x addresses (tun2proxy's virtual
+    /// DNS). Off: every query goes to the local proxy as DNS over TCP and
+    /// `dns.rs` answers it with real addresses looked up through the tunnel.
+    pub fake_ip: bool,
 }
 
 /// Something happened to the computer's own network while the TUN was up.
@@ -105,7 +109,17 @@ pub async fn run(
     let mut args = tun2proxy::Args::default();
     args.proxy = tun2proxy::ProxyParameters::try_from(format!("socks5://{socks}").as_str())
         .map_err(|e| anyhow::anyhow!("proxy url: {e}"))?;
-    args.dns = tun2proxy::ArgDns::Virtual;
+    if opts.fake_ip {
+        args.dns = tun2proxy::ArgDns::Virtual;
+    } else {
+        args.dns = tun2proxy::ArgDns::OverTcp;
+        // Queries to a private address (the TUN's DNS, a Wi-Fi router) are
+        // sent here; on Linux the system DNS is set to it (it stays public there).
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            args.dns_addr = IpAddr::V4(crate::dns::TUN_DNS);
+        }
+    }
     args.ipv6_enabled = opts.ipv6;
     // The tunnel's own connection must keep using the real network.
     let bypass: Vec<(IpAddr, u8)> = server_ips
