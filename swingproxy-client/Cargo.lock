@@ -3978,8 +3978,11 @@ version = "0.2.8"
 dependencies = [
  "anyhow",
  "eframe",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "swingproxy-core",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "tray-icon",

@@ -5,6 +5,10 @@ mod backend;
 mod jumper_ui;
 mod logbuf;
 mod monitor_ui;
+#[cfg(target_os = "macos")]
+mod helper;
+#[cfg(target_os = "macos")]
+mod macos;
 mod single;
 mod theme;
 mod tray;
@@ -60,6 +64,9 @@ struct App {
     /// macOS / Linux: answer of the password dialog (it runs on its own thread).
     #[cfg(unix)]
     elevating: Option<Receiver<Result<(), String>>>,
+    /// macOS: the helper was started (password given); connect once it answers.
+    #[cfg(target_os = "macos")]
+    await_helper: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -155,6 +162,8 @@ impl App {
             session_jumper_node: false,
             #[cfg(unix)]
             elevating: None,
+            #[cfg(target_os = "macos")]
+            await_helper: None,
         };
         if autoconnect && app.ready_to_connect().is_none() {
             app.connect();
@@ -231,7 +240,7 @@ impl App {
     /// macOS (osascript) and Linux (pkexec) ask for the password in their own
     /// dialog; waiting for it here would freeze the window, so it runs on a
     /// thread (see `elevation_done`).
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
         if self.elevating.is_some() {
             return;
@@ -249,11 +258,57 @@ impl App {
         self.elevating = Some(rx);
     }
 
-    /// The password dialog was answered: quit (the root SwingPRO takes over) or explain.
+    /// macOS: only the VPN part runs as root, in `swingpro --helper`; this
+    /// window stays a normal user app (a GUI running as root gets no Apple
+    /// Events: the Dock could not bring it back, and its menu bar icon may not
+    /// show). The password dialog runs on a thread (see `elevation_done`).
+    #[cfg(target_os = "macos")]
+    fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
+        if self.elevating.is_some() || self.await_helper.is_some() {
+            return;
+        }
+        if !self.apply_settings(true) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = swingproxy_core::privilege::relaunch_elevated(&["--helper"]).map_err(|e| e.to_string());
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.notice = None;
+        self.elevating = Some(rx);
+    }
+
+    /// The helper answers: connect through it (what the user asked for).
+    #[cfg(target_os = "macos")]
+    fn helper_ready(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.await_helper else { return };
+        if self.service_ready() {
+            self.await_helper = None;
+            self.connect();
+        } else if since.elapsed() > Duration::from_secs(20) {
+            self.await_helper = None;
+            self.notice = Some("Helper SwingPRO tidak merespons. Coba klik \"Jalankan sebagai Administrator\" lagi.".into());
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// The password dialog was answered: quit (the root SwingPRO takes over),
+    /// on macOS wait for the helper, or explain.
     #[cfg(unix)]
     fn elevation_done(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.elevating else { return };
         match rx.try_recv() {
+            #[cfg(target_os = "macos")]
+            Ok(Ok(())) => {
+                self.elevating = None;
+                self.await_helper = Some(Instant::now());
+                ctx.request_repaint();
+            }
+            #[cfg(not(target_os = "macos"))]
             Ok(Ok(())) => {
                 self.elevating = None;
                 self.quitting = true;
@@ -272,7 +327,7 @@ impl App {
         self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated() && !self.service_ready()
     }
 
-    /// Windows: the SwingPRO service runs full VPN mode, no Administrator needed.
+    /// The SwingPRO service (Windows) or root helper (macOS) runs full VPN mode for us.
     fn service_ready(&self) -> bool {
         self.engine.lock().unwrap().service_ready()
     }
@@ -334,7 +389,9 @@ impl App {
             ui.label(RichText::new("Mode VPN penuh butuh hak Administrator").strong().color(p.warn));
             ui.label(RichText::new(swingproxy_core::privilege::elevation_hint()).small());
             ui.add_space(4.0);
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
+            let waiting = self.elevating.is_some() || self.await_helper.is_some();
+            #[cfg(all(unix, not(target_os = "macos")))]
             let waiting = self.elevating.is_some();
             #[cfg(not(unix))]
             let waiting = false;
@@ -629,7 +686,11 @@ impl App {
 
             ui.add_space(6.0);
             let desc = if self.service_ready() {
-                "Semua aplikasi lewat VPN, dijalankan oleh layanan SwingPRO (tanpa Administrator)."
+                if cfg!(windows) {
+                    "Semua aplikasi lewat VPN, dijalankan oleh layanan SwingPRO (tanpa Administrator)."
+                } else {
+                    "Semua aplikasi lewat VPN, dijalankan oleh helper SwingPRO (sudah diberi izin administrator)."
+                }
             } else {
                 "Semua aplikasi lewat VPN. Butuh hak Administrator."
             };
@@ -679,6 +740,8 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(unix)]
         self.elevation_done(ctx);
+        #[cfg(target_os = "macos")]
+        self.helper_ready(ctx);
         while let Ok(cmd) = self.cmds.try_recv() {
             match cmd {
                 Cmd::Show => Self::show_window(ctx),
@@ -754,6 +817,11 @@ fn app_icon() -> Arc<egui::IconData> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    // macOS: the root half (full VPN mode), started by the app; no window.
+    #[cfg(target_os = "macos")]
+    if args.iter().any(|a| a == "--helper") {
+        std::process::exit(helper::run());
+    }
     // Used by the installer: quit the running SwingPRO (exit code 0 once none runs).
     if args.iter().any(|a| a == "--quit") {
         std::process::exit(if single::ask_quit(Duration::from_secs(15)) { 0 } else { 1 });
@@ -790,9 +858,9 @@ fn main() -> eframe::Result {
     swingproxy_core::console::hide_child_consoles();
     // Routes left behind if SwingPRO crashed or was killed last time; not
     // while the SwingPRO service is connected (those routes are its VPN).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let service_connected = swingproxy_core::service::snapshot().is_some_and(|s| s.busy);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let service_connected = false;
     if !service_connected {
         swingproxy_core::tun_mode::cleanup_stale();
@@ -818,18 +886,31 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let (logs, ctx) = (logs.clone(), cc.egui_ctx.clone());
                 let svc = swingproxy_core::service::ServiceClient::spawn(move |l| logs.push_line(l), move || ctx.request_repaint());
                 if svc.available() {
-                    tracing::info!("layanan SwingPRO tersedia: mode VPN penuh tanpa Administrator");
+                    if cfg!(windows) {
+                        tracing::info!("layanan SwingPRO tersedia: mode VPN penuh tanpa Administrator");
+                    } else {
+                        tracing::info!("helper SwingPRO (root) tersedia: mode VPN penuh siap");
+                    }
                 }
                 e2.lock().unwrap().attach(svc);
             }
             let (tx, rx) = mpsc::channel();
             if let Some(l) = instance {
                 single::serve(l, tx.clone(), cc.egui_ctx.clone());
+            }
+            // Dock click after the window was closed (hidden) or minimized: show it.
+            #[cfg(target_os = "macos")]
+            {
+                let (tx, ctx) = (tx.clone(), cc.egui_ctx.clone());
+                macos::on_reopen(move || {
+                    let _ = tx.send(Cmd::Show);
+                    ctx.request_repaint();
+                });
             }
             // Created here: macOS wants the event loop already running.
             let tray = match Tray::new(&cc.egui_ctx, tx) {
