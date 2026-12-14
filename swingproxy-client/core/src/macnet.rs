@@ -24,6 +24,35 @@ pub const TUN_PEER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 /// DNS server for the system while connected: the utun's peer, so queries
 /// enter the TUN, where tun2proxy answers every port 53 query (virtual DNS).
 const TUN_DNS: &str = "10.0.0.1";
+/// DNS server for the system while the loopback relay (dns_relay.rs) runs.
+/// mDNSResponder asks a service's DNS through that service's interface
+/// (en0), so 10.0.0.1 was asked on the real network and never answered;
+/// loopback is reachable from any interface scope.
+pub const RELAY_DNS: &str = "127.0.0.1";
+static RELAY_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The relay on 127.0.0.1:53 is (not) running: DNS taken over from now on
+/// points at it (or straight at the TUN).
+pub fn set_relay(on: bool) {
+    RELAY_ON.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn relay_on() -> bool {
+    RELAY_ON.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The DNS server the system is pointed at while connected.
+fn dns_server() -> &'static str {
+    if relay_on() {
+        RELAY_DNS
+    } else {
+        TUN_DNS
+    }
+}
+
+fn tun_dns() -> String {
+    TUN_DNS.to_string()
+}
 #[cfg(target_os = "macos")]
 const STATE_FILE: &str = "/var/run/swingpro-netstate.toml";
 
@@ -50,7 +79,11 @@ struct DnsConf {
 
 impl DnsConf {
     fn is_ours(&self) -> bool {
-        self.servers.len() == 1 && self.servers[0] == TUN_DNS
+        self.is_only(TUN_DNS) || (relay_on() && self.is_only(RELAY_DNS))
+    }
+
+    fn is_only(&self, server: &str) -> bool {
+        self.servers.len() == 1 && self.servers[0] == server
     }
 }
 
@@ -64,6 +97,10 @@ struct DnsTaken {
     /// those win over `State:`, so they are pointed into the TUN as well.
     #[serde(default)]
     manual: Option<DnsConf>,
+    /// The server we put in its place (relay or TUN). Records from 0.2.7
+    /// and older have none: they used the TUN.
+    #[serde(default = "tun_dns")]
+    via: String,
 }
 
 impl DnsConf {
@@ -75,7 +112,7 @@ impl DnsConf {
     /// The same configuration, resolving through the TUN.
     fn via_tun(&self) -> DnsConf {
         DnsConf {
-            servers: vec![TUN_DNS.to_string()],
+            servers: vec![dns_server().to_string()],
             ..self.clone()
         }
     }
@@ -364,11 +401,13 @@ mod imp {
     /// Puts a service's DNS back, unless someone else changed it since.
     fn restore_dns(taken: &DnsTaken) {
         let mut ok = true;
-        if sc::get_dns(sc::STATE, &taken.service).is_some_and(|c| c.is_ours()) {
+        // What we put there, also when the relay is gone (crash cleanup).
+        let ours = |c: &DnsConf| c.is_only(&taken.via) || c.is_ours();
+        if sc::get_dns(sc::STATE, &taken.service).is_some_and(|c| ours(&c)) {
             ok &= sc::set_dns(sc::STATE, &taken.service, &taken.original);
         }
         if let Some(manual) = &taken.manual {
-            if sc::get_dns(sc::SETUP, &taken.service).is_some_and(|c| c.is_ours()) {
+            if sc::get_dns(sc::SETUP, &taken.service).is_some_and(|c| ours(&c)) {
                 ok &= sc::set_dns(sc::SETUP, &taken.service, manual);
             }
         }
@@ -554,7 +593,12 @@ mod imp {
                 ok &= sc::set_dns(sc::SETUP, &service, &m.via_tun());
                 tracing::info!("DNS manual di pengaturan jaringan diarahkan ke VPN sementara");
             }
-            self.state.dns = Some(DnsTaken { service, original, manual });
+            self.state.dns = Some(DnsTaken {
+                service,
+                original,
+                manual,
+                via: dns_server().to_string(),
+            });
             if ok {
                 flush_dns_cache();
             } else {
@@ -677,6 +721,7 @@ destination: default
             service: "S".into(),
             original: conf("192.168.1.1"),
             manual: Some(conf("10.175.4.4")),
+            via: TUN_DNS.into(),
         };
         // Not connected: manual wins over DHCP.
         assert_eq!(pick_dns(Some(conf("10.175.4.4")), Some(conf("192.168.1.1")), None), ip("10.175.4.4"));
@@ -710,6 +755,25 @@ destination: default
     }
 
     #[test]
+    fn old_state_file_used_the_tun_dns() {
+        // Written by 0.2.7 and older: no `via`.
+        let text = "[dns]\nservice = \"S\"\n[dns.original]\nservers = [\"192.168.1.1\"]\n";
+        let state: State = toml::from_str(text).unwrap();
+        let dns = state.dns.unwrap();
+        assert_eq!(dns.via, TUN_DNS);
+        let left = DnsConf { servers: vec![TUN_DNS.into()], ..DnsConf::default() };
+        assert!(left.is_only(&dns.via));
+    }
+
+    #[test]
+    fn relay_address_is_ours_only_while_the_relay_runs() {
+        // RELAY_ON stays false in tests: a user's own 127.0.0.1 is never taken for ours.
+        let local = DnsConf { servers: vec![RELAY_DNS.into()], ..DnsConf::default() };
+        assert!(!local.is_ours());
+        assert!(local.is_only(RELAY_DNS));
+    }
+
+    #[test]
     fn state_file_round_trip() {
         let state = State {
             routes: vec![BypassRoute {
@@ -728,6 +792,7 @@ destination: default
                     servers: vec!["10.175.4.4".into()],
                     ..DnsConf::default()
                 }),
+                via: RELAY_DNS.into(),
             }),
         };
         let text = toml::to_string(&state).unwrap();

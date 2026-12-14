@@ -75,7 +75,8 @@ impl PhysIface {
         #[cfg(target_os = "macos")]
         let dns = {
             let own = crate::macnet::physical_dns();
-            if own.is_empty() { dns.into_iter().filter(|d| *d != IpAddr::V4(crate::macnet::TUN_PEER)).collect() } else { own }
+            let ours = |d: &IpAddr| *d == IpAddr::V4(crate::macnet::TUN_PEER) || (crate::macnet::relay_on() && d.to_string() == crate::macnet::RELAY_DNS);
+            if own.is_empty() { dns.into_iter().filter(|d| !ours(d)).collect() } else { own }
         };
         let gateway6 = i.gateway.as_ref().and_then(|g| g.ipv6.first().copied());
         // Windows: "Wi-Fi" instead of the adapter GUID (only used in logs there).
