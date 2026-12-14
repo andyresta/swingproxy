@@ -43,6 +43,9 @@ struct Cli {
     /// Split tunnel rule, repeatable: domain.com, *.domain.com, *bank*, 1.2.3.4, 192.168.*, 10.0.0.0/8
     #[arg(long = "rule", value_name = "RULE")]
     rules: Vec<String>,
+    /// Full VPN DNS: `on` = fake IP (temporary 198.18.x.x addresses), `off` = real addresses looked up through the VPN (default)
+    #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
+    fake_ip: Option<bool>,
     /// Save the given options to the config file
     #[arg(long)]
     save: bool,
@@ -78,6 +81,9 @@ fn main() -> Result<()> {
             CliSplit::Exclude => SplitMode::Exclude,
             CliSplit::Include => SplitMode::Include,
         };
+    }
+    if let Some(f) = cli.fake_ip {
+        cfg.fake_ip = f;
     }
     if !cli.rules.is_empty() {
         cfg.split_rules = cli.rules;

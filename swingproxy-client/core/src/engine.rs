@@ -332,7 +332,9 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
     if cfg.mode == Mode::Tun {
         crate::monitor::install_tun_hook();
     }
-    let router = Arc::new(Router::new(up.clone(), cfg.fallback_direct && cfg.mode == Mode::Proxy, rules, monitor));
+    // Full VPN without fake IP: DNS answered here with real addresses (dns.rs).
+    let dns = (cfg.mode == Mode::Tun && !cfg.fake_ip).then(|| Arc::new(crate::dns::Resolver::new()));
+    let router = Arc::new(Router::new(up.clone(), cfg.fallback_direct && cfg.mode == Mode::Proxy, rules, monitor).with_dns(dns));
     tokio::spawn(inbound::serve(listener, router.clone(), stop.child_token()));
 
     let mut tun: Option<TunHandle> = None;
@@ -385,7 +387,7 @@ async fn supervise(
                     up.set_direct(direct.clone().unwrap_or_default());
                     router.set_direct(direct);
                     up.set_pinned(true);
-                    let opts = TunOptions { ipv6: cfg.ipv6, block_dns_leak: cfg.block_dns_leak };
+                    let opts = TunOptions { ipv6: cfg.ipv6, block_dns_leak: cfg.block_dns_leak, fake_ip: cfg.fake_ip };
                     *tun = Some(TunHandle::start(local, up, router, opts, iface, cfg.jumper_node, stop));
                 }
                 status.set(Phase::Connected);

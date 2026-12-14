@@ -110,10 +110,16 @@ async fn socks5(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Resul
     s.read_exact(&mut req).await?;
     let addr = read_socks_addr(&mut s, req[3]).await?;
     match req[1] {
+        // Full VPN without fake IP: DNS from the TUN arrives as DNS over TCP.
+        1 if matches!(&addr, Addr::Socket(a) if a.port() == 53) && router.dns.is_some() => {
+            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            let dns = router.dns.clone().expect("checked above");
+            dns.serve_tcp(s, router).await
+        }
         1 => match router.open_tcp(&addr).await {
             Ok((mut ms, route)) => {
                 s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-                let t = router.monitor.open(&src, &addr, Proto::Tcp, route);
+                let t = router.monitor.open(&src, &router.shown(&addr), Proto::Tcp, route);
                 let _ = tokio::io::copy_bidirectional_with_sizes(&mut Counted::new(&mut s, &t), &mut ms, 64 * 1024, 64 * 1024).await;
                 Ok(())
             }
@@ -230,7 +236,7 @@ impl UdpSeen {
     fn sent(&mut self, router: &Router, src: &Source, dst: &Addr, route: Route, n: usize) {
         let key = (dst.to_string(), route);
         if !self.map.contains_key(&key) && self.map.len() < UDP_SEEN_MAX {
-            self.map.insert(key.clone(), router.monitor.open(src, dst, Proto::Udp, route));
+            self.map.insert(key.clone(), router.monitor.open(src, &router.shown(dst), Proto::Udp, route));
         }
         if let Some(t) = self.map.get(&key) {
             t.up(n);
@@ -343,7 +349,7 @@ async fn http(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Result<
         match router.open_tcp(&addr).await {
             Ok((mut ms, route)) => {
                 s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
-                let t = router.monitor.open(&src, &addr, Proto::Tcp, route);
+                let t = router.monitor.open(&src, &router.shown(&addr), Proto::Tcp, route);
                 if !rest.is_empty() {
                     t.up(rest.len());
                     ms.write_all(&rest).await?;
@@ -385,7 +391,7 @@ async fn http(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Result<
     out.push_str("Connection: close\r\n\r\n");
     match router.open_tcp(&addr).await {
         Ok((mut ms, route)) => {
-            let t = router.monitor.open(&src, &addr, Proto::Tcp, route);
+            let t = router.monitor.open(&src, &router.shown(&addr), Proto::Tcp, route);
             t.up(out.len() + rest.len());
             ms.write_all(out.as_bytes()).await?;
             if !rest.is_empty() {

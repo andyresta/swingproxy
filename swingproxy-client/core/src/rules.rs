@@ -201,12 +201,19 @@ impl Rules {
 
     /// Whether traffic to `a` should skip the VPN.
     pub fn go_direct(&self, a: &Addr) -> bool {
+        self.go_direct_named(a, None)
+    }
+
+    /// [`Rules::go_direct`] for an address that is also known by a name (the
+    /// one it was looked up for): a rule matching either of them counts.
+    pub fn go_direct_named(&self, a: &Addr, name: Option<&Addr>) -> bool {
         if self.rules.is_empty() {
             return false;
         }
+        let m = self.matches(a) || name.is_some_and(|n| self.matches(n));
         match self.mode {
-            SplitMode::Exclude => self.matches(a),
-            SplitMode::Include => !self.matches(a),
+            SplitMode::Exclude => m,
+            SplitMode::Include => !m,
         }
     }
 
