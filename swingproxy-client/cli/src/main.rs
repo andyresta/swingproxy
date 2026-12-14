@@ -86,7 +86,8 @@ fn main() -> Result<()> {
         cfg.save(&cli.config)?;
         println!("Saved to {}", cli.config.display());
     }
-    if cfg.link.trim().is_empty() {
+    let cloud = cfg.jumpers.iter().any(|j| j.cloud_id().is_some());
+    if (cfg.route.uses_vpn() || cloud) && cfg.link.trim().is_empty() {
         anyhow::bail!("no connection link: pass --link https://... (add --save to remember it)");
     }
 

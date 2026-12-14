@@ -27,6 +27,7 @@ struct Ctx {
     auth: AuthMode,
     devices: DeviceStore,
     allow_private: bool,
+    hub: swingproxy_protocol::hub::Hub,
 }
 
 /// What a request without valid credentials sees: an ordinary 404 page.
@@ -69,7 +70,7 @@ pub async fn run(cfg: Config, config_path: &Path) -> Result<()> {
         (Some(c), Some(k)) => Some(load_tls(c, k)?),
         _ => None,
     };
-    let ctx = Arc::new(Ctx { path: cfg.path.clone(), auth: cfg.auth, devices: DeviceStore::new(devices_path), allow_private: cfg.allow_private });
+    let ctx = Arc::new(Ctx { path: cfg.path.clone(), auth: cfg.auth, devices: DeviceStore::new(devices_path), allow_private: cfg.allow_private, hub: Default::default() });
     let listener = TcpListener::bind(&cfg.listen).await.with_context(|| format!("cannot listen on {}", cfg.listen))?;
     tracing::info!(
         listen = %cfg.listen,
@@ -200,6 +201,10 @@ where
     let allow_private = ctx.allow_private;
     while let Some(ib) = inbound.recv().await {
         match ib {
+            Inbound::Tcp(p) if swingproxy_protocol::hub::is_hub(&p.target) => {
+                let (ctx, device) = (ctx.clone(), device.clone());
+                tokio::spawn(async move { ctx.hub.handle(p, &device).await });
+            }
             Inbound::Tcp(p) => {
                 tracing::debug!(device = %device, target = %p.target, "tcp");
                 tokio::spawn(relay::tcp(p, allow_private));
@@ -294,7 +299,7 @@ mod tests {
     async fn ask_with(req: &str, auth: AuthMode) -> String {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let dir = std::env::temp_dir().join(format!("swp-test-{}", std::process::id()));
-        let ctx = Arc::new(Ctx { path: "/rahasia".into(), auth, devices: DeviceStore::new(dir.join("devices.toml")), allow_private: false });
+        let ctx = Arc::new(Ctx { path: "/rahasia".into(), auth, devices: DeviceStore::new(dir.join("devices.toml")), allow_private: false, hub: Default::default() });
         let peer: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let task = tokio::spawn(serve(server, peer, ctx));
         client.write_all(req.as_bytes()).await.unwrap();

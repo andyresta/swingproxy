@@ -130,6 +130,8 @@ pub struct Tunnel {
     live_addr: std::sync::Mutex<Option<SocketAddr>>,
     /// Whether the live connection hides the server name (shown in the UI).
     ech_view: Arc<EchView>,
+    /// A Jumper Cloud: reached through this server tunnel, not directly.
+    relay: Option<(Arc<Tunnel>, String)>,
 }
 
 fn roots() -> rustls::RootCertStore {
@@ -255,6 +257,11 @@ impl Tunnel {
     /// `ech_view` is updated with whether the live connection hides the server name.
     pub fn new(ep: Endpoint, counters: Arc<Counters>, ech_view: Arc<EchView>) -> Tunnel {
         let tls = ep.tls.then(tls_connector);
+        Tunnel::with_tls(ep, counters, ech_view, tls)
+    }
+
+    /// With its own TLS settings (a jumper: its own pinned certificate).
+    pub fn with_tls(ep: Endpoint, counters: Arc<Counters>, ech_view: Arc<EchView>, tls: Option<TlsConnector>) -> Tunnel {
         Tunnel {
             ep,
             addrs: std::sync::Mutex::new(Vec::new()),
@@ -268,21 +275,44 @@ impl Tunnel {
             ech_retry: std::sync::Mutex::new(EchRetry::default()),
             live_addr: std::sync::Mutex::new(None),
             ech_view,
+            relay: None,
         }
+    }
+
+    /// A Jumper Cloud `id`, through `server` (the SwingPRO server both PCs
+    /// use); `tls`: this PC's key for it and its pinned certificate.
+    pub fn via_relay(server: Arc<Tunnel>, id: String, tls: TlsConnector, counters: Arc<Counters>) -> Tunnel {
+        let mut t = Tunnel::with_tls(crate::jumper::cloud::inner_endpoint(), counters, Arc::default(), Some(tls));
+        t.relay = Some((server, id));
+        t
+    }
+
+    /// The server tunnel a Jumper Cloud goes through.
+    pub fn relay_server(&self) -> Option<&Arc<Tunnel>> {
+        self.relay.as_ref().map(|(s, _)| s)
     }
 
     /// Server addresses from the last successful lookup.
     pub fn server_addrs(&self) -> Vec<SocketAddr> {
+        if let Some((s, _)) = &self.relay {
+            return s.server_addrs();
+        }
         self.addrs.lock().unwrap().clone()
     }
 
     /// While pinned, the server name is not looked up again (TUN mode is up).
     pub fn set_pinned(&self, pinned: bool) {
+        if let Some((s, _)) = &self.relay {
+            s.set_pinned(pinned);
+        }
         self.pinned.store(pinned, Ordering::Release);
     }
 
     /// How to open sockets around the tunnel (the physical interface while the TUN is up).
     pub fn set_direct(&self, d: DirectNet) {
+        if let Some((s, _)) = &self.relay {
+            s.set_direct(d.clone());
+        }
         *self.direct.lock().unwrap() = d;
         // Another network: it may well let ECH through.
         self.ech_retry.lock().unwrap().reset();
@@ -456,6 +486,13 @@ impl Tunnel {
         }
     }
 
+    /// Opens a stream and waits until the server reached `target` (an error
+    /// if it could not): to know whether a destination works through the VPN.
+    pub async fn open_tcp_confirmed(&self, target: &Addr) -> io::Result<MuxStream> {
+        let m = self.mux().await?;
+        m.open_tcp(target).await
+    }
+
     pub async fn open_udp(&self) -> io::Result<UdpSession> {
         let m = self.mux().await?;
         match m.open_udp().await {
@@ -468,6 +505,10 @@ impl Tunnel {
     /// On a network known to block ECH, connects without it right away
     /// (ECH is then tried again in the background).
     async fn connect(&self) -> io::Result<(Mux, SocketAddr, bool)> {
+        if let Some((server, id)) = &self.relay {
+            // Boxed: the server tunnel is a Tunnel too (async recursion).
+            return Box::pin(self.connect_relay(server, id)).await;
+        }
         let started = Instant::now();
         let addrs = self.resolve().await?;
         let resolved = started.elapsed();
@@ -654,6 +695,26 @@ impl Tunnel {
         let tls_ms = t0.elapsed().as_millis() as u64 - tcp_ms;
         tracing::info!(server = %self.ep.display(), %addr, ech = hidden, tcp_ms, tls_ms, "tunnel connected");
         Ok((mux, hidden))
+    }
+}
+
+impl Tunnel {
+    /// Jumper Cloud: through the server to the jumper, TLS with it, then the
+    /// usual WebSocket + mux inside.
+    async fn connect_relay(&self, server: &Tunnel, id: &str) -> io::Result<(Mux, SocketAddr, bool)> {
+        use crate::jumper::cloud;
+        let tls = self.tls.as_ref().ok_or_else(|| io::Error::other("Jumper Cloud tanpa kunci"))?;
+        let started = Instant::now();
+        let fut = async {
+            let (s, _) = cloud::open(server, id, tls, cloud::Hello::Use).await?;
+            let (ws, _) = tokio_tungstenite::client_async_with_config(self.request()?, s, Some(ws_config())).await.map_err(ws_error)?;
+            Ok::<_, io::Error>(spawn_mux(ws, Role::Client, self.counters.clone()).0)
+        };
+        let mux = tokio::time::timeout(cloud::OPEN_TIMEOUT, fut)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "jumper cloud tidak menjawab (timeout)"))??;
+        tracing::info!(jumper = %id, ms = started.elapsed().as_millis() as u64, "jumper cloud tersambung lewat server");
+        Ok((mux, SocketAddr::from(([0, 0, 0, 0], 0)), false))
     }
 }
 

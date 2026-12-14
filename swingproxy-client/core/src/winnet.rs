@@ -326,12 +326,28 @@ impl DnsBlock {
             return Err(win_err("firewall sublayer", e));
         }
 
-        // Our own process (its direct lookups for split tunnel rules).
-        let exe: Vec<u16> = std::env::current_exe()?.as_os_str().encode_wide_nul();
-        let mut app_id: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
-        let e = unsafe { FwpmGetAppIdFromFileName0(exe.as_ptr(), &mut app_id) };
-        if e != 0 {
-            return Err(win_err("firewall app id", e));
+        // SwingPRO's own programs: this process (direct lookups for split
+        // tunnel rules) and its siblings. The full VPN may run in the service
+        // while the app (jumper: it looks up names for the PCs using it) does not.
+        let me_exe = std::env::current_exe()?;
+        let mut exes = vec![me_exe.clone()];
+        if let Some(dir) = me_exe.parent() {
+            for n in ["swingpro.exe", "swingpro-svc.exe"] {
+                let p = dir.join(n);
+                if p.is_file() && !exes.contains(&p) {
+                    exes.push(p);
+                }
+            }
+        }
+        let mut app_ids: Vec<*mut FWP_BYTE_BLOB> = Vec::new();
+        for exe in &exes {
+            let w: Vec<u16> = exe.as_os_str().encode_wide_nul();
+            let mut id: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+            match unsafe { FwpmGetAppIdFromFileName0(w.as_ptr(), &mut id) } {
+                0 => app_ids.push(id),
+                e if app_ids.is_empty() && exe == &me_exe => return Err(win_err("firewall app id", e)),
+                e => tracing::debug!("firewall app id {}: {e}", exe.display()),
+            }
         }
         let mut luid_value: u64 = unsafe { tun_luid.Value };
 
@@ -344,13 +360,15 @@ impl DnsBlock {
         let mut result = Ok(());
         for layer in [FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6] {
             // 1. SwingPRO itself.
-            let mut c: [FWPM_FILTER_CONDITION0; 2] = unsafe { std::mem::zeroed() };
-            port(&mut c[0]);
-            c[1].fieldKey = FWPM_CONDITION_ALE_APP_ID;
-            c[1].matchType = FWP_MATCH_EQUAL;
-            c[1].conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
-            c[1].conditionValue.Anonymous.byteBlob = app_id;
-            result = result.and(me.add_filter(layer, &mut c, FWP_ACTION_PERMIT, 15, &mut name, &mut desc));
+            for &app_id in &app_ids {
+                let mut c: [FWPM_FILTER_CONDITION0; 2] = unsafe { std::mem::zeroed() };
+                port(&mut c[0]);
+                c[1].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+                c[1].matchType = FWP_MATCH_EQUAL;
+                c[1].conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
+                c[1].conditionValue.Anonymous.byteBlob = app_id;
+                result = result.and(me.add_filter(layer, &mut c, FWP_ACTION_PERMIT, 15, &mut name, &mut desc));
+            }
             // 2. Anything sent into the TUN (to the virtual DNS).
             let mut c: [FWPM_FILTER_CONDITION0; 2] = unsafe { std::mem::zeroed() };
             port(&mut c[0]);
@@ -364,7 +382,9 @@ impl DnsBlock {
             port(&mut c[0]);
             result = result.and(me.add_filter(layer, &mut c, FWP_ACTION_BLOCK, 10, &mut name, &mut desc));
         }
-        unsafe { FwpmFreeMemory0(&mut app_id as *mut *mut FWP_BYTE_BLOB as *mut *mut core::ffi::c_void) };
+        for mut app_id in app_ids {
+            unsafe { FwpmFreeMemory0(&mut app_id as *mut *mut FWP_BYTE_BLOB as *mut *mut core::ffi::c_void) };
+        }
         result.map(|_| me)
     }
 
@@ -477,6 +497,11 @@ impl NetSetup {
             return;
         };
         for &(dest, len) in &self.bypass {
+            // On this network itself: its own route already avoids the TUN.
+            if p.on_link(dest, len) {
+                tracing::info!("{dest}/{len} ada di jaringan lokal: langsung, tidak lewat gateway");
+                continue;
+            }
             let gw: Option<IpAddr> = if dest.is_ipv4() { p.gateway.map(Into::into) } else { p.gateway6.map(Into::into) };
             let Some(gw) = gw else { continue };
             let r = Route { dest, len, ifindex: p.index, gw: Some(gw) };

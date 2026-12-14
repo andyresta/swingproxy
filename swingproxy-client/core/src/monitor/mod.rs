@@ -35,6 +35,8 @@ pub enum Route {
     Split,
     /// Directly, because the tunnel was down (proxy mode fallback).
     Fallback,
+    /// Through another PC running SwingPRO (index in [`MonitorView::jumpers`]).
+    Jumper(u16),
 }
 
 /// How the connection reached SwingPRO.
@@ -154,6 +156,8 @@ struct Inner {
     /// This OS can tell which app owns a socket.
     find_apps: bool,
     since: Option<Instant>,
+    /// Names of the jumpers of this session ([`Route::Jumper`] indexes).
+    jumpers: Vec<String>,
 }
 
 /// Destinations kept per session (closed ones; the oldest go first).
@@ -203,6 +207,12 @@ impl Monitor {
         i.closed.clear();
         i.paths.clear();
         i.since = Some(Instant::now());
+        i.jumpers.clear();
+    }
+
+    /// Names of the jumpers in use (in list order).
+    pub fn set_jumpers(&self, names: Vec<String>) {
+        self.inner.lock().unwrap().jumpers = names;
     }
 
     /// Who is behind the proxy connection from `peer`. Call once per proxy
@@ -305,7 +315,7 @@ impl Monitor {
             rows.truncate(MAX_DEST_ROWS);
             AppDetail { name: name.to_string(), path: i.paths.get(name).cloned().unwrap_or_default(), dests: rows, total_dests: total }
         });
-        MonitorView { since_secs: i.since.map(|t| now.saturating_duration_since(t).as_secs()), apps, detail }
+        MonitorView { since_secs: i.since.map(|t| now.saturating_duration_since(t).as_secs()), apps, detail, jumpers: i.jumpers.clone() }
     }
 }
 
@@ -424,6 +434,16 @@ pub struct MonitorView {
     /// Biggest first.
     pub apps: Vec<AppRow>,
     pub detail: Option<AppDetail>,
+    /// Names for [`Route::Jumper`].
+    #[serde(default)]
+    pub jumpers: Vec<String>,
+}
+
+impl MonitorView {
+    /// Name of the jumper behind a [`Route::Jumper`].
+    pub fn jumper_name(&self, i: u16) -> &str {
+        self.jumpers.get(i as usize).map(String::as_str).unwrap_or("?")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -439,6 +459,9 @@ pub struct AppRow {
     pub vpn: u64,
     pub split: u64,
     pub fallback: u64,
+    /// Through jumpers (other PCs running SwingPRO).
+    #[serde(default)]
+    pub jumper: u64,
     /// Bytes that came in through the local proxy (the rest through the TUN).
     pub via_proxy: u64,
 }
@@ -460,6 +483,7 @@ impl AppRow {
             Route::Vpn => self.vpn += bytes,
             Route::Split => self.split += bytes,
             Route::Fallback => self.fallback += bytes,
+            Route::Jumper(_) => self.jumper += bytes,
         }
         if inlet == Inlet::Proxy {
             self.via_proxy += bytes;

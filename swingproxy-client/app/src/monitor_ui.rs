@@ -49,6 +49,8 @@ pub struct MonitorWin {
     copied: Option<(String, Instant)>,
     /// SwingPRO's local proxy while connected (checks go through it).
     proxy: Option<SocketAddr>,
+    /// Names behind [`Route::Jumper`] (from the last view).
+    jumpers: Vec<String>,
 }
 
 /// Bytes per second, from the totals of two views.
@@ -80,20 +82,26 @@ fn dest_key(d: &DestRow) -> String {
     format!("d|{}|{:?}|{:?}|{:?}", d.dest, d.proto, d.route, d.inlet)
 }
 
-fn route_label(route: Route) -> &'static str {
+fn route_label(route: Route, jumpers: &[String]) -> String {
     match route {
-        Route::Vpn => "VPN",
-        Route::Split => "Split tunnel",
-        Route::Fallback => "Langsung (VPN putus)",
+        Route::Vpn => "VPN".into(),
+        Route::Split => "Split tunnel".into(),
+        Route::Fallback => "Langsung (VPN putus)".into(),
+        Route::Jumper(i) => format!("Jumper · {}", jumpers.get(i as usize).map(String::as_str).unwrap_or("?")),
     }
 }
+
+const JUMPER_COLOR: Color32 = Color32::from_rgb(0x8b, 0x5c, 0xf6);
 
 /// "VPN", "Split tunnel", "VPN 70% · Split 30%", with "via proxy" if the app
 /// used the local proxy itself.
 fn routes_summary(a: &AppRow) -> String {
-    let total = (a.vpn + a.split + a.fallback).max(1) as f64;
-    let parts: Vec<(&str, u64)> =
-        [("VPN", a.vpn), ("Split", a.split), ("Langsung", a.fallback)].into_iter().filter(|(_, b)| *b > 0).collect();
+    let all = a.vpn + a.split + a.fallback + a.jumper;
+    let total = all.max(1) as f64;
+    let parts: Vec<(&str, u64)> = [("VPN", a.vpn), ("Jumper", a.jumper), ("Split", a.split), ("Langsung", a.fallback)]
+        .into_iter()
+        .filter(|(_, b)| *b > 0)
+        .collect();
     let mut s = match parts.as_slice() {
         [] => "—".to_string(),
         [(_, _)] if a.split > 0 => "Split tunnel".into(),
@@ -101,7 +109,7 @@ fn routes_summary(a: &AppRow) -> String {
         many => many.iter().map(|(n, b)| format!("{n} {:.0}%", *b as f64 * 100.0 / total)).collect::<Vec<_>>().join(" · "),
     };
     if a.via_proxy > 0 {
-        s.push_str(if a.via_proxy == a.vpn + a.split + a.fallback { " · via proxy" } else { " · sebagian via proxy" });
+        s.push_str(if a.via_proxy == all { " · via proxy" } else { " · sebagian via proxy" });
     }
     s
 }
@@ -109,8 +117,10 @@ fn routes_summary(a: &AppRow) -> String {
 fn route_color(p: &Pal, a: &AppRow) -> Color32 {
     if a.fallback > 0 {
         p.warn
-    } else if a.split > 0 && a.vpn == 0 {
+    } else if a.split > 0 && a.vpn == 0 && a.jumper == 0 {
         Color32::from_rgb(0x10, 0xa3, 0x7f)
+    } else if a.jumper > 0 && a.vpn == 0 {
+        JUMPER_COLOR
     } else {
         p.text
     }
@@ -332,6 +342,7 @@ impl MonitorWin {
         // Taken out while drawing (the row actions need `self`), put back at the end.
         let taken = self.view.take();
         let v = taken.as_ref().unwrap_or(&empty);
+        self.jumpers.clone_from(&v.jumpers);
         let app = v.apps.iter().find(|a| a.name == name);
         let detail = v.detail.as_ref().filter(|d| d.name == name);
 
@@ -378,14 +389,12 @@ impl MonitorWin {
         egui::ScrollArea::vertical().max_height(ui.available_height() - 70.0).auto_shrink([false, true]).show(ui, |ui| {
             for (i, d) in rows.iter().enumerate().skip(page * PER_PAGE).take(PER_PAGE) {
                 let rate = self.rates.get(&dest_key(d));
-                let mut way = route_label(d.route).to_string();
-                if d.inlet == Inlet::Proxy {
-                    way.push_str(" · via proxy");
-                }
+                let way = way_text(d, &self.jumpers);
                 let way_color = match d.route {
                     Route::Vpn => p.text,
                     Route::Split => Color32::from_rgb(0x10, 0xa3, 0x7f),
                     Route::Fallback => p.warn,
+                    Route::Jumper(_) => JUMPER_COLOR,
                 };
                 let last = match d.idle_secs {
                     None => RichText::new("aktif").color(p.accent),
@@ -447,7 +456,7 @@ impl MonitorWin {
                 Some(Check::Running(_)) => "sedang dicek".into(),
                 None => "belum dicek".into(),
             };
-            ui.ctx().copy_text(record_text(app, d, &status));
+            ui.ctx().copy_text(record_text(app, d, &way_text(d, &self.jumpers), &status));
             self.copied = Some((key.clone(), Instant::now()));
         }
 
@@ -525,12 +534,17 @@ fn check_target(d: &DestRow) -> Option<String> {
 }
 
 /// The record put on the clipboard.
-fn record_text(app: &str, d: &DestRow, status: &str) -> String {
-    let proto = if d.proto == Proto::Tcp { "TCP" } else { "UDP" };
-    let mut way = route_label(d.route).to_string();
+/// "VPN", "Jumper · PC-RUMAH · via proxy", …
+fn way_text(d: &DestRow, jumpers: &[String]) -> String {
+    let mut way = route_label(d.route, jumpers);
     if d.inlet == Inlet::Proxy {
         way.push_str(" · via proxy");
     }
+    way
+}
+
+fn record_text(app: &str, d: &DestRow, way: &str, status: &str) -> String {
+    let proto = if d.proto == Proto::Tcp { "TCP" } else { "UDP" };
     let last = match d.idle_secs {
         None => "aktif".to_string(),
         Some(s) => format!("{} lalu", ago(s)),
@@ -625,6 +639,8 @@ mod tests {
         assert_eq!(routes_summary(&app(70, 30, 0, 0)), "VPN 70% · Split 30%");
         assert_eq!(routes_summary(&app(100, 0, 0, 100)), "VPN · via proxy");
         assert_eq!(routes_summary(&app(0, 0, 0, 0)), "—");
+        let j = AppRow { jumper: 60, ..app(40, 0, 0, 0) };
+        assert_eq!(routes_summary(&j), "VPN 40% · Jumper 60%");
     }
 
     #[test]
@@ -640,7 +656,9 @@ mod tests {
             conns: 4,
             idle_secs: None,
         };
-        let t = record_text("bun.exe", &d, "HTTP 200 OK · 120 ms");
+        let t = record_text("bun.exe", &d, &way_text(&d, &[]), "HTTP 200 OK · 120 ms");
+        let j = DestRow { route: Route::Jumper(1), ..d.clone() };
+        assert_eq!(way_text(&j, &["A".into(), "PC-RUMAH".into()]), "Jumper · PC-RUMAH");
         assert!(t.contains("Tujuan   : api.telegram.org:443 (TCP)"), "{t}");
         assert!(t.contains("Jalur    : VPN\n"), "{t}");
         assert!(t.ends_with("Status   : HTTP 200 OK · 120 ms"), "{t}");

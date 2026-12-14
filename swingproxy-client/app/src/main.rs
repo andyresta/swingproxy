@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backend;
+mod jumper_ui;
 mod logbuf;
 mod monitor_ui;
 mod single;
@@ -18,7 +19,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swingproxy_core::config::default_config_path;
-use swingproxy_core::{ClientConfig, EchState, Endpoint, Engine, Mode, Phase, Rules, SplitMode};
+use swingproxy_core::{ClientConfig, EchState, Endpoint, Engine, Mode, Phase, RouteMode, Rules, SplitMode};
 use theme::Pal;
 use tray::{Cmd, Tray};
 
@@ -29,6 +30,9 @@ enum Page {
 }
 
 struct App {
+    /// "This PC is a jumper" when the current connection started (the VPN
+    /// routes depend on it).
+    session_jumper_node: bool,
     engine: Arc<Mutex<Backend>>,
     cfg: ClientConfig,
     cfg_path: PathBuf,
@@ -51,6 +55,8 @@ struct App {
     quitting: bool,
     /// The connection monitor window.
     monitor: monitor_ui::MonitorWin,
+    /// Jumper settings, and this PC as a jumper.
+    jumpers: jumper_ui::JumperUi,
     /// macOS / Linux: answer of the password dialog (it runs on its own thread).
     #[cfg(unix)]
     elevating: Option<Receiver<Result<(), String>>>,
@@ -96,6 +102,17 @@ fn human_duration(d: Duration) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
+/// The app is always the full VPN (the "proxy only" mode is gone). Older
+/// settings may say proxy, or open the local proxy to the network, which the
+/// full VPN (and the Windows service) does not allow: back to the defaults.
+fn always_full_vpn(mut cfg: ClientConfig) -> ClientConfig {
+    cfg.mode = Mode::Tun;
+    if !cfg.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()) {
+        cfg.listen = ClientConfig::default().listen;
+    }
+    cfg
+}
+
 fn rule_lines(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
@@ -105,6 +122,7 @@ fn rule_count(text: &str) -> usize {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         engine: Arc<Mutex<Backend>>,
         cfg: ClientConfig,
@@ -113,8 +131,10 @@ impl App {
         autoconnect: bool,
         tray: Option<Tray>,
         cmds: Receiver<Cmd>,
+        rt: tokio::runtime::Handle,
     ) -> App {
         let rules_text = cfg.split_rules.join("\n");
+        let cfg = always_full_vpn(cfg);
         let mut app = App {
             engine,
             cfg,
@@ -131,10 +151,12 @@ impl App {
             cmds,
             quitting: false,
             monitor: monitor_ui::MonitorWin::default(),
+            jumpers: jumper_ui::JumperUi::new(rt),
+            session_jumper_node: false,
             #[cfg(unix)]
             elevating: None,
         };
-        if autoconnect && !app.cfg.link.trim().is_empty() {
+        if autoconnect && app.ready_to_connect().is_none() {
             app.connect();
         }
         app
@@ -145,7 +167,7 @@ impl App {
     fn apply_settings(&mut self, require_link: bool) -> bool {
         self.notice = None;
         self.cfg.link = self.cfg.link.trim().to_string();
-        if require_link || !self.cfg.link.is_empty() {
+        if (require_link && self.cfg.route.uses_vpn()) || !self.cfg.link.is_empty() {
             if let Err(e) = Endpoint::parse(&self.cfg.link) {
                 self.notice = Some(format!("Link koneksi tidak valid: {e}"));
                 return false;
@@ -163,10 +185,21 @@ impl App {
         true
     }
 
+    /// What is still missing before connecting, if anything.
+    fn ready_to_connect(&self) -> Option<&'static str> {
+        if self.cfg.route.uses_vpn() && self.cfg.link.trim().is_empty() {
+            return Some("Tempel link koneksi dulu, lalu nyalakan lagi.");
+        }
+        if self.cfg.route.uses_jumpers() && self.cfg.jumpers.is_empty() {
+            return Some("Tambahkan jumper dulu (Pengaturan → Jumper), lalu nyalakan lagi.");
+        }
+        None
+    }
+
     fn connect(&mut self) {
-        if self.cfg.link.trim().is_empty() {
+        if let Some(why) = self.ready_to_connect() {
             self.page = Page::Settings;
-            self.notice = Some("Tempel link koneksi dulu, lalu nyalakan lagi.".into());
+            self.notice = Some(why.into());
             return;
         }
         if !self.apply_settings(true) {
@@ -174,6 +207,7 @@ impl App {
             return;
         }
         self.rate = RateMeter::default();
+        self.session_jumper_node = self.cfg.jumper_node;
         self.engine.lock().unwrap().start(self.cfg.clone());
     }
 
@@ -274,6 +308,18 @@ impl App {
         }
     }
 
+    /// Save only the jumper settings, so half-edited settings stay unsaved.
+    fn save_jumpers(&mut self) {
+        let mut on_disk = ClientConfig::load(&self.cfg_path).unwrap_or_else(|_| self.cfg.clone());
+        on_disk.jumpers.clone_from(&self.cfg.jumpers);
+        on_disk.jumper_use.clone_from(&self.cfg.jumper_use);
+        on_disk.jumper_node = self.cfg.jumper_node;
+        on_disk.jumper_node_cloud = self.cfg.jumper_node_cloud;
+        if let Err(e) = on_disk.save(&self.cfg_path) {
+            self.notice = Some(format!("Gagal menyimpan pengaturan: {e}"));
+        }
+    }
+
     /// Save only this switch, so half-edited settings stay unsaved.
     fn save_close_to_tray(&mut self) {
         let mut on_disk = ClientConfig::load(&self.cfg_path).unwrap_or_else(|_| self.cfg.clone());
@@ -320,7 +366,7 @@ impl App {
 
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
-            self.switch_and_status(ui, p, phase, busy);
+            self.switch_and_status(ui, p, phase, busy, status.on_backup());
         });
         // Pin the info card to the bottom, using its height from the last frame.
         ui.add_space((ui.available_height() - self.card_h).max(12.0));
@@ -333,13 +379,22 @@ impl App {
         }
     }
 
-    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool) {
-        let server = Endpoint::parse(&self.cfg.link).map(|e| e.host).unwrap_or_default();
+    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool, backup: bool) {
+        let server = match self.cfg.route {
+            RouteMode::Jumper => "jumper".to_string(),
+            _ => Endpoint::parse(&self.cfg.link).map(|e| e.host).unwrap_or_default(),
+        };
+        let connected_sub = match self.cfg.route {
+            RouteMode::Jumper => "Internet Anda lewat jumper",
+            RouteMode::Mix if backup => "VPN tidak terjangkau, sementara lewat jumper",
+            _ => "Internet Anda lewat VPN pribadi",
+        };
         // (switch on, spinner, attention colour, title, title colour, subtitle, subtitle colour)
         let (on, spin, attention, title, title_color, sub, sub_color) = match phase {
             Phase::Stopped => (false, false, None, "Tidak terhubung", p.text, "Internet Anda tidak lewat VPN".to_string(), p.weak),
             Phase::Connecting => (true, true, None, "Menghubungkan…", p.text, format!("ke {server}"), p.weak),
-            Phase::Connected => (true, false, None, "Terhubung", p.accent, "Internet Anda lewat VPN pribadi".to_string(), p.weak),
+            Phase::Connected if backup => (true, false, Some(p.warn), "Terhubung", p.accent, connected_sub.to_string(), p.warn),
+            Phase::Connected => (true, false, None, "Terhubung", p.accent, connected_sub.to_string(), p.weak),
             Phase::Reconnecting(why) => (true, true, None, "Menyambung ulang…", p.text, why.clone(), p.weak),
             Phase::Direct(_) => (
                 true,
@@ -391,13 +446,30 @@ impl App {
             });
         };
         widgets::card(ui, p, |ui| {
-            let server = Endpoint::parse(&self.cfg.link).map(|e| e.display()).unwrap_or_else(|_| "belum diatur".into());
-            row(ui, "Server", server);
-            let mode = match self.cfg.mode {
-                Mode::Tun => "VPN penuh".to_string(),
-                Mode::Proxy => format!("Proxy · {}", self.cfg.listen),
+            let jumpers = || {
+                let live = status.jumpers();
+                let n = self.cfg.jumpers.len();
+                match live.iter().filter(|j| j.alive == Some(true)).count() {
+                    _ if !busy => format!("{n} terdaftar"),
+                    a => format!("{a} dari {n} aktif"),
+                }
             };
-            row(ui, "Mode", mode);
+            if self.cfg.route.uses_vpn() {
+                let server = Endpoint::parse(&self.cfg.link).map(|e| e.display()).unwrap_or_else(|_| "belum diatur".into());
+                row(ui, "Server", server);
+            }
+            match self.cfg.route {
+                RouteMode::Vpn => {}
+                RouteMode::Jumper => row(ui, "Jalur", format!("Jumper · {}", jumpers())),
+                RouteMode::Mix if self.cfg.jumpers.is_empty() => row(ui, "Cadangan", "belum ada jumper".into()),
+                RouteMode::Mix => {
+                    row(ui, "Cadangan", format!("Jumper · {}", jumpers()));
+                    let n = status.remembered();
+                    if busy && n > 0 {
+                        row(ui, "Lewat jumper", format!("{n} alamat (gagal lewat VPN)"));
+                    }
+                }
+            }
             let n = rule_count(&self.rules_text);
             let split = match (n, self.cfg.split_mode) {
                 (0, _) => "Mati".to_string(),
@@ -405,11 +477,14 @@ impl App {
                 (n, SplitMode::Include) => format!("Hanya {n} aturan"),
             };
             row(ui, "Split tunnel", split);
+            if let Some(line) = self.jumpers.node_line() {
+                row(ui, "PC ini jumper", line);
+            }
             if busy && matches!(phase, Phase::Connected | Phase::Direct(_) | Phase::Reconnecting(_)) {
                 let c = &status.counters;
                 let (tx, rx) = (c.tx.load(Ordering::Relaxed), c.rx.load(Ordering::Relaxed));
                 self.rate.update(tx, rx);
-                if matches!(phase, Phase::Connected) {
+                if matches!(phase, Phase::Connected) && self.cfg.route.uses_vpn() && !status.on_backup() {
                     let shown = match status.ech.get() {
                         EchState::Hidden => "Tersembunyi (ECH)",
                         EchState::Retrying => "Terlihat (ECH dicoba lagi otomatis)",
@@ -461,6 +536,10 @@ impl App {
                     ui.add_space(8.0);
                     self.admin_banner(ui, p);
                 }
+                let live = busy.then(|| self.engine.lock().unwrap().status().jumpers());
+                if self.jumpers.list_section(ui, p, &mut self.cfg, live) {
+                    self.save_jumpers();
+                }
 
                 widgets::section_title(ui, p, "Fallback");
                 widgets::card(ui, p, |ui| {
@@ -476,15 +555,17 @@ impl App {
 
                 widgets::section_title(ui, p, "Lanjutan");
                 widgets::card(ui, p, |ui| {
-                    ui.label(RichText::new("Alamat proxy lokal").strong());
-                    ui.label(RichText::new("SOCKS5 + HTTP di port yang sama.").small().color(p.weak));
-                    ui.add(egui::TextEdit::singleline(&mut self.cfg.listen).desired_width(f32::INFINITY));
-                    ui.add_space(8.0);
                     widgets::switch_row(ui, p, &mut self.cfg.ipv6, "Lewatkan IPv6", "Mode VPN penuh. Mati: aplikasi diarahkan ke IPv4. Hidup: aplikasi boleh memakai IPv6. Keduanya lewat server, tidak bocor.");
                     ui.add_space(8.0);
                     widgets::switch_row(ui, p, &mut self.cfg.block_dns_leak, "Cegah kebocoran DNS", "Mode VPN penuh (Windows): DNS hanya lewat VPN. Matikan kalau aplikasi kantor tidak bisa menemukan servernya.");
                 });
             });
+
+            // Not tied to the connection: can be changed while connected.
+            let reconnect = self.engine.lock().unwrap().is_busy() && self.cfg.jumper_node && !self.session_jumper_node;
+            if self.jumpers.node_section(ui, p, &mut self.cfg, reconnect) {
+                self.save_jumpers();
+            }
 
             widgets::section_title(ui, p, "Aplikasi");
             widgets::card(ui, p, |ui| {
@@ -544,15 +625,13 @@ impl App {
             ui.label(RichText::new("Alamat server + path rahasia. Kalau server memakai kunci: https://KUNCI@domain/path.").small().color(p.weak));
 
             ui.add_space(12.0);
-            ui.label(RichText::new("Mode").strong());
-            widgets::segmented(ui, p, &mut self.cfg.mode, &[(Mode::Tun, "VPN penuh"), (Mode::Proxy, "Proxy saja")]);
-            let desc = match self.cfg.mode {
-                Mode::Tun if self.service_ready() => "Semua aplikasi lewat VPN, dijalankan oleh layanan SwingPRO (tanpa Administrator).".to_string(),
-                Mode::Tun => "Semua aplikasi lewat VPN. Butuh hak Administrator.".to_string(),
-                Mode::Proxy => format!(
-                    "Hanya aplikasi yang diatur ke proxy {} (SOCKS5/HTTP). Tanpa admin. Git: git config --global http.proxy http://{}",
-                    self.cfg.listen, self.cfg.listen
-                ),
+            jumper_ui::JumperUi::route_choice(ui, p, &mut self.cfg);
+
+            ui.add_space(6.0);
+            let desc = if self.service_ready() {
+                "Semua aplikasi lewat VPN, dijalankan oleh layanan SwingPRO (tanpa Administrator)."
+            } else {
+                "Semua aplikasi lewat VPN. Butuh hak Administrator."
             };
             ui.add(egui::Label::new(RichText::new(desc).small().color(p.weak)).wrap());
         });
@@ -620,10 +699,14 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
 
-        let (phase, busy) = {
+        self.jumpers.sync_node(&self.cfg, &jumper_ui::JumperUi::cert_dir(&self.cfg_path));
+        let (phase, busy, backup) = {
             let e = self.engine.lock().unwrap();
-            (e.status().phase(), e.is_busy())
+            (e.status().phase(), e.is_busy(), e.status().on_backup())
         };
+        // This PC as a jumper: the other PCs go out the way this PC's own apps do.
+        let on_vpn = phase == Phase::Connected && self.cfg.route != RouteMode::Jumper && !backup;
+        self.jumpers.sync_via(&self.cfg, on_vpn);
         if let Some(tray) = &mut self.tray {
             tray.update(&phase, busy);
         }
@@ -729,6 +812,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let e2 = engine.clone();
+    let rt_handle = rt.handle().clone();
     let result = eframe::run_native(
         "SwingPRO",
         options,
@@ -755,10 +839,24 @@ fn main() -> eframe::Result {
                     None
                 }
             };
-            Ok(Box::new(App::new(e2, cfg, cfg_path, logs, autoconnect, tray, rx)))
+            Ok(Box::new(App::new(e2, cfg, cfg_path, logs, autoconnect, tray, rx, rt_handle)))
         }),
     );
     // Window closed: disconnect and restore network settings before exiting.
     engine.lock().unwrap().shutdown(Duration::from_secs(10));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_become_the_full_vpn() {
+        let old = ClientConfig { mode: Mode::Proxy, listen: "0.0.0.0:1080".into(), ..ClientConfig::default() };
+        let c = always_full_vpn(old);
+        assert_eq!((c.mode, c.listen.as_str()), (Mode::Tun, "127.0.0.1:1080"));
+        let kept = always_full_vpn(ClientConfig { listen: "127.0.0.1:2080".into(), ..ClientConfig::default() });
+        assert_eq!(kept.listen, "127.0.0.1:2080");
+    }
 }

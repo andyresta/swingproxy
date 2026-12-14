@@ -142,6 +142,7 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>, src: Source) -> io
     // Each datagram is routed on its own: tunnel (session opened on first use)
     // or direct (split tunnel rule / fallback).
     let mut sess: Option<UdpSession> = None;
+    let mut sess_route = Route::Vpn;
     let mut sender: Option<UdpSender> = None;
     let (mut out4, mut out6): (Option<UdpSocket>, Option<UdpSocket>) = (None, None);
     let mut client: Option<SocketAddr> = None;
@@ -171,12 +172,12 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>, src: Source) -> io
                         let _ = sock.send_to(data, a).await;
                     }
                 } else {
-                    seen.sent(&router, &src, &dst, Route::Vpn, data.len());
                     if sender.is_none() {
                         match router.open_udp().await {
-                            Ok(x) => {
+                            Ok((x, route)) => {
                                 sender = Some(x.sender());
                                 sess = Some(x);
+                                sess_route = route;
                             }
                             Err(e) => {
                                 tracing::debug!("UDP via tunnel unavailable: {e}");
@@ -184,6 +185,7 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>, src: Source) -> io
                             }
                         }
                     }
+                    seen.sent(&router, &src, &dst, sess_route, data.len());
                     if sender.as_ref().is_some_and(|tx| tx.send_to(&dst, data).is_err()) {
                         sess = None;
                         sender = None;
@@ -192,7 +194,7 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>, src: Source) -> io
             }
             m = recv_sess(&mut sess) => match m {
                 Some((from, data)) => if let Some(c) = client {
-                    seen.got(&from.to_string(), &[Route::Vpn], data.len());
+                    seen.got(&from.to_string(), &[sess_route], data.len());
                     let _ = udp.send_to(&udp_reply(&from, &data), c).await;
                 },
                 None => { sess = None; sender = None; }

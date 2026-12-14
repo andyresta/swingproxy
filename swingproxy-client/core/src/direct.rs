@@ -22,6 +22,8 @@ pub struct PhysIface {
     pub index: u32,
     pub name: String,
     pub ipv4: Option<Ipv4Addr>,
+    /// Prefix length of `ipv4`'s network (0: unknown).
+    pub ipv4_prefix: u8,
     pub ipv6: Option<Ipv6Addr>,
     pub dns: Vec<IpAddr>,
     pub gateway: Option<Ipv4Addr>,
@@ -64,6 +66,7 @@ impl PhysIface {
         };
         let (i, gateway) = i;
         let ipv4 = i.ipv4.first().map(|n| n.addr());
+        let ipv4_prefix = i.ipv4.first().map(|n| n.prefix_len()).unwrap_or(0);
         let ipv6 = i.ipv6.iter().map(|n| n.addr()).find(|a| (a.segments()[0] & 0xe000) == 0x2000);
         // DNS servers on the LAN are fine; ones inside the TUN range are not.
         let dns = i.dns_servers.clone();
@@ -77,7 +80,22 @@ impl PhysIface {
         let gateway6 = i.gateway.as_ref().and_then(|g| g.ipv6.first().copied());
         // Windows: "Wi-Fi" instead of the adapter GUID (only used in logs there).
         let name = if cfg!(windows) { i.friendly_name.clone().unwrap_or_else(|| i.name.clone()) } else { i.name.clone() };
-        Some(PhysIface { index: i.index, name, ipv4, ipv6, dns, gateway, gateway6 })
+        Some(PhysIface { index: i.index, name, ipv4, ipv4_prefix, ipv6, dns, gateway, gateway6 })
+    }
+
+    /// `dest/len` lies on this interface's own network (no gateway in between).
+    /// Such destinations (a jumper on the same Wi-Fi, a LAN printer) are kept
+    /// off the TUN by the network's own route; a route "via the gateway" would
+    /// break them on networks whose gateway does not send traffic back into
+    /// the same network.
+    pub fn on_link(&self, dest: IpAddr, len: u8) -> bool {
+        let (IpAddr::V4(d), Some(own)) = (dest, self.ipv4) else { return false };
+        let p = self.ipv4_prefix;
+        if p == 0 || len < p {
+            return false;
+        }
+        let mask = u32::MAX.checked_shl(32 - p as u32).unwrap_or(0);
+        u32::from(d) & mask == u32::from(own) & mask
     }
 
     /// What identifies "the same network" (a change means: reconnect).
@@ -334,5 +352,16 @@ mod detect_tests {
             assert_ne!(p.name, crate::tun_mode::TUN_NAME);
             assert!(p.gateway.is_some());
         }
+    }
+
+    #[test]
+    fn on_link_destinations() {
+        use super::PhysIface;
+        let p = PhysIface { index: 1, name: "Wi-Fi".into(), ipv4: Some("10.62.11.58".parse().unwrap()), ipv4_prefix: 24, ipv6: None, dns: vec![], gateway: Some("10.62.11.1".parse().unwrap()), gateway6: None };
+        assert!(p.on_link("10.62.11.20".parse().unwrap(), 32));
+        assert!(!p.on_link("10.62.12.20".parse().unwrap(), 32));
+        assert!(!p.on_link("10.62.0.0".parse().unwrap(), 16), "a wider range still needs its route");
+        assert!(!p.on_link("152.53.101.236".parse().unwrap(), 32));
+        assert!(!PhysIface { ipv4_prefix: 0, ..p.clone() }.on_link("10.62.11.20".parse().unwrap(), 32));
     }
 }

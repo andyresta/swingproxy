@@ -13,6 +13,7 @@
 
 pub mod addr;
 pub mod frame;
+pub mod hub;
 pub mod mux;
 pub mod ws;
 

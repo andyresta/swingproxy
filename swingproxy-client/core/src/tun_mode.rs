@@ -136,7 +136,8 @@ pub async fn run(
     #[cfg(target_os = "linux")]
     {
         args.setup = true;
-        for &(ip, len) in &bypass {
+        // On this network itself: its own route already avoids the TUN.
+        for &(ip, len) in bypass.iter().filter(|(ip, len)| !phys.as_ref().is_some_and(|p| p.on_link(*ip, *len))) {
             match tproxy_config::IpCidr::new(ip, len) {
                 Ok(c) => args.bypass.push(c),
                 Err(e) => tracing::warn!("skipping bypass range {ip}/{len}: {e}"),

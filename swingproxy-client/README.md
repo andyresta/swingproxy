@@ -24,10 +24,9 @@ Hasil build ada di `target\release\swingpro.exe` dan `target\release\swingpro-cl
 1. Buka `swingpro.exe`, lalu klik ikon roda gigi (⚙) di kanan atas.
 2. Isi **link koneksi**: `https://vpn.domainanda.com/path-rahasia` (server tanpa kunci), atau link
    `https://KUNCI@...` dari `swingproxy-server device add ...` (server dengan kunci).
-3. Pilih mode:
-   - **VPN penuh**: semua aplikasi lewat tunnel (seperti WARP). Butuh hak Administrator/root.
-   - **Proxy saja**: hanya aplikasi yang diatur memakai proxy `127.0.0.1:1080` (SOCKS5 atau HTTP).
-     Tidak butuh admin.
+3. SwingPRO selalu **VPN penuh**: semua aplikasi lewat tunnel (seperti WARP). Di Windows dijalankan
+   oleh layanan SwingPRO (Administrator hanya saat memasang); di macOS/Linux butuh password admin.
+   Mode "Proxy saja" dihapus dari aplikasi; pengaturan lama yang masih proxy otomatis menjadi VPN penuh.
 4. Kembali (←), lalu nyalakan **saklar besar** di tengah. Warna saklarnya: ungu = terhubung lewat
    VPN, oranye = VPN tidak terjangkau dan memakai jaringan biasa (fallback), abu-abu = mati.
 
@@ -50,11 +49,8 @@ Menutup jendela (X) tidak mematikan SwingPRO: jendelanya disembunyikan ke system
 
 Kalau WiFi kafe memakai halaman login (*captive portal*), login dulu baru hubungkan.
 
-Untuk git dalam mode proxy:
-
-```powershell
-git config --global http.proxy http://127.0.0.1:1080
-```
+Proxy lokal `127.0.0.1:1080` (SOCKS5 + HTTP) tetap ada selama tersambung (VPN penuh memakainya di
+dalam), jadi aplikasi yang diatur ke proxy itu tetap jalan; tidak perlu diatur lagi.
 
 Versi command line:
 
@@ -221,6 +217,102 @@ Tombol grafik batang di kanan atas (sebelah roda gigi) membuka jendela **Monitor
 - Di mode VPN penuh, tun2proxy memberi tahu socket asal tiap koneksi lewat patch kecil
   (`vendor/tun2proxy`, lihat `VENDORED.md`). Data yang lewat tidak diubah.
 
+## Jalur: VPN, Jumper, Mix
+
+Pengaturan → Koneksi → **Jalur** (bawaan: **Mix**):
+
+| Jalur | Trafik keluar ke internet lewat |
+|---|---|
+| **VPN** | server SwingPRO (VPS), seperti biasa |
+| **Jumper** | PC lain yang memasang SwingPRO (jumper); link server tidak dipakai |
+| **Mix** | server VPN; selama VPN gagal/putus, lewat jumper yang aktif, lalu kembali ke VPN begitu bisa |
+
+Mix tanpa jumper di daftar sama dengan VPN. Di Mix, kalau VPN tersambung tetapi sebuah alamat
+(domain atau IP) tidak bisa dibuka lewat VPN (server VPN tidak bisa tersambung ke sana, atau tidak
+menjawab dalam 8 detik), koneksi itu langsung dialihkan ke jumper, dan alamat itu **diingat**: koneksi
+berikutnya ke alamat yang sama langsung lewat jumper tanpa mencoba VPN lagi. Ingatan ini hanya untuk
+satu sesi: hilang saat disconnect/connect (mengganti mode juga butuh sambung ulang). VPN yang putus
+seluruhnya tidak dicatat sebagai kegagalan alamat. Koneksi pertama ke setiap alamat baru menunggu
+konfirmasi server (satu kali bolak-balik); selanjutnya secepat mode VPN. Yang dikenali hanya "tidak
+bisa tersambung"; situs yang tersambung tetapi menolak IP VPS (misalnya halaman 403) tidak terdeteksi.
+
+Split tunnel berlaku di ketiga jalur. "Pakai jaringan biasa kalau VPN gagal" baru dipakai kalau
+tidak ada jalur lain sama sekali (Mix: VPN *dan* semua jumper mati).
+
+**Menjadikan PC jumper** (di PC yang meminjamkan koneksinya): Pengaturan → *Jadikan PC ini jumper*.
+- SwingPRO menerima PC lain di port **TCP 45445**, dan menjawab pencarian di **UDP 45445**
+  (installer Windows menambahkan aturan firewall "SwingPRO Jumper" untuk `swingpro.exe`, TCP dan UDP,
+  dihapus saat uninstall). Tetap jalan walau PC ini tidak
+  tersambung VPN; selama aplikasi berjalan (juga di tray).
+- Tes cepat dari PC lain: buka `http://IP-PC-jumper:45445` di browser; kalau jumpernya bisa
+  dijangkau, muncul halaman **SwingPRO Jumper Success** (nama PC, versi, IP yang mengakses).
+- PC yang memakai jumper keluar **seolah-olah dari PC jumper**: selama SwingPRO PC jumper tersambung
+  lewat VPN, trafiknya ikut VPN PC jumper (termasuk split tunnel PC jumper: alamat yang dikecualikan di
+  sana keluar langsung dari PC jumper). PC jumper tidak tersambung, atau sedang fallback (VPN-nya tidak
+  terjangkau): langsung lewat jaringan PC jumper. Alamat di jaringan lokal PC jumper (kalau diizinkan)
+  selalu langsung. PC yang juga ada di daftar jumper PC jumper itu sendiri tidak diteruskan ke VPN-nya
+  (mencegah putaran).
+  Kalau VPN penuh PC jumper juga tersambung, jaringan privat (10.x, 172.16-31.x, 192.168.x, 100.64.x)
+  di PC itu tidak dimasukkan ke VPN selama jadi jumper, supaya balasan ke PC dari subnet lain tidak
+  tersedot ke VPN. Menyalakan jumper saat VPN sudah tersambung: sambung ulang VPN sekali.
+- **Mode Local** (bawaan): tanpa kunci, jadi hanya PC dari jaringan lokal/privat (192.168.x, 10.x,
+  172.16-31.x, 100.64.x/Tailscale) yang diterima di port 45445. Untuk dari internet: mode **Cloud**.
+- PC yang memakai jumper mengikuti aturan PC jumper, termasuk akses ke jaringan lokalnya (printer,
+  server kantor/rumah). Hanya layanan di PC jumper itu sendiri (localhost) yang tidak bisa dibuka.
+- Mematikan saklar langsung memutus PC yang sedang memakai.
+
+**Memakai jumper** (di PC pengguna): Pengaturan → Jumper → tulis IP atau nama komputer
+(`192.168.1.20`, `pc-rumah`), atau `https://192.168.1.20` agar koneksi ke jumper terenkripsi.
+Port tidak perlu ditulis.
+- **Cari** (ikon kaca pembesar di sebelah +): satu siaran UDP ke jaringan PC ini; setiap jumper
+  SwingPRO di jaringan (subnet) yang sama menjawab dengan nama komputer dan IP-nya, lalu tinggal
+  klik + untuk menambahkan (tetap dicek dulu). Siaran tidak melewati router, dan Wi-Fi tamu/kantor
+  sering memblokirnya (*client isolation*): di sana tambahkan lewat IP. Tidak ada pemindaian IP satu
+  per satu. Pertanyaannya 256 byte dan jawaban selalu lebih kecil, jadi jumper tidak bisa dipakai
+  untuk memperbesar trafik; jumper hanya menjawab PC dari jaringan lokal/privat.
+- Saat ditambahkan, SwingPRO mengecek dulu: tersambung? benar SwingPRO yang dijadikan jumper?
+  versinya cocok? Kalau tidak, jumper tidak ditambahkan dan alasannya ditampilkan.
+- `https://`: sertifikat jumper adalah buatannya sendiri; sidik jarinya dicatat saat ditambahkan dan
+  harus tetap sama (seperti SSH). Kalau berubah (SwingPRO di jumper dipasang ulang, atau PC lain
+  memakai IP itu) jumper ditandai mati: hapus lalu tambahkan lagi.
+  `http://` (bawaan) tidak terenkripsi antara PC dan jumper: jaringan di antaranya bisa melihat
+  tujuan (isi situs HTTPS tetap terenkripsi seperti biasa).
+- Status tiap jumper dicek setiap 3 detik (juga saat tidak tersambung) dan tampil langsung:
+  aktif + waktu respons, atau mati + alasannya.
+- **Bergiliran** (bawaan): tujuan baru dibagi bergiliran ke jumper yang aktif; tujuan yang sama
+  tetap lewat jumper yang sama selama 10 menit (situs login/bank tidak melihat IP berganti-ganti).
+  Kalau jumpernya mati, koneksi baru pindah ke jumper aktif lainnya.
+- **Pakai hanya ini**: hanya satu jumper; yang lain tidak dipakai, juga saat jumper itu mati.
+- Monitor koneksi menampilkan jalur `Jumper · nama-PC`.
+
+### Jumper Cloud (lewat internet)
+
+Untuk PC jumper yang tidak satu jaringan (misalnya PC di rumah). Kedua PC memakai **link server VPN
+yang sama**; servernya hanya mempertemukan dua koneksi keluar, jadi tidak ada port yang dibuka di
+router dan tetap jalan di belakang NAT/CGNAT.
+
+1. Di PC jumper: *Jadikan PC ini jumper* → Mode **Cloud**. Tunggu "Online di server", lalu
+   **Tambah perangkat**: muncul kode seperti `ABCD-EFGH-JKLM-NPQR-STUV` (berlaku 10 menit, sekali pakai,
+   5 kali salah lalu hangus).
+2. Di PC pengguna: Jumper → **Cloud** → masukkan kode → +.
+
+Setelah itu PC pengguna tercatat di daftar "Perangkat yang dipasangkan" di PC jumper; **Cabut**
+langsung memutus dan menghapus izinnya. Jumper Cloud dipakai seperti jumper lain (bergiliran, pakai
+hanya ini, Mix) dan trafiknya juga keluar seolah-olah dari PC jumper.
+
+Keamanan:
+- Di dalam koneksi lewat server, kedua PC memakai TLS 1.3 dengan kunci masing-masing (dibuat saat
+  dipasangkan). Server hanya meneruskan byte: tidak bisa membaca isinya atau menyamar jadi salah satu PC.
+- Saat dipasangkan, kedua PC membuktikan tahu rahasia kode dengan HMAC yang diikat ke sesi TLS itu
+  (*channel binding*). Pihak di tengah, termasuk server, punya sesi berbeda di tiap sisi, jadi tidak
+  bisa meneruskan bukti itu atau menebak rahasianya. Setelahnya hanya sertifikat yang dipasangkan yang
+  diterima, di kedua sisi.
+- Hanya perangkat yang punya link server yang bisa memakai server untuk ini.
+
+Lebih lambat daripada jumper lokal: data lewat server dua kali (PC → server → PC jumper), dan kuota
+server ikut terpakai. Butuh swingproxy-server versi baru (yang punya relay Jumper Cloud); server lama
+membuat Jumper Cloud gagal dengan pesan "server VPN belum mendukung Jumper Cloud".
+
 ## Kecepatan: buka koneksi tanpa bolak-balik ekstra (sejak 0.2.2)
 
 Saat membuka koneksi baru lewat tunnel, client langsung mengirim permintaan buka (`OPEN_TCP`)
@@ -294,6 +386,7 @@ core/src/
   privilege.rs cek admin/root, relaunch sebagai Administrator (UAC / dialog password macOS / pkexec)
   service/     protokol aplikasi <-> layanan; Windows: named pipe (server + klien)
   monitor/     monitor koneksi: aplikasi -> tujuan, data, jalur; Windows: PID -> program/layanan
+  jumper/      jumper: node (PC ini jadi jumper, port 45445) dan pool (cek, bergiliran, cadangan Mix)
 cli/           swingpro-cli
 app/           swingpro (UI egui)
 svc/           swingpro-svc (layanan Windows untuk mode VPN penuh tanpa admin)

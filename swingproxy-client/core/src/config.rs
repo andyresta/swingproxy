@@ -14,6 +14,30 @@ pub enum Mode {
     Tun,
 }
 
+/// Where tunnelled traffic leaves to the internet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteMode {
+    /// Everything through the VPN server.
+    Vpn,
+    /// Everything through jumpers (other PCs running SwingPRO).
+    Jumper,
+    /// The VPN server; jumpers while it cannot be reached, and for
+    /// destinations it cannot reach. Without jumpers: the same as `Vpn`.
+    #[default]
+    Mix,
+}
+
+impl RouteMode {
+    pub fn uses_vpn(self) -> bool {
+        self != RouteMode::Jumper
+    }
+
+    pub fn uses_jumpers(self) -> bool {
+        self != RouteMode::Vpn
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientConfig {
     /// `https://KEY@host/path` from `swingproxy-server device add`.
@@ -46,6 +70,22 @@ pub struct ClientConfig {
     /// connection keeps running. Off = closing the window quits.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// VPN server, jumpers (other PCs running SwingPRO), or VPN with jumpers as backup.
+    #[serde(default)]
+    pub route: RouteMode,
+    /// The jumpers, checked when added (see `jumper.rs`).
+    #[serde(default)]
+    pub jumpers: Vec<crate::jumper::JumperEntry>,
+    /// Address of the one jumper to use; empty = take turns between the active ones.
+    #[serde(default)]
+    pub jumper_use: String,
+    /// This PC is a jumper for other PCs (listens on port 45445).
+    #[serde(default)]
+    pub jumper_node: bool,
+    /// As a jumper: Jumper Cloud too, PCs paired with a code reach it over
+    /// the internet through the SwingPRO server (same server link).
+    #[serde(default)]
+    pub jumper_node_cloud: bool,
 }
 
 fn default_true() -> bool {
@@ -58,7 +98,14 @@ fn default_listen() -> String {
 
 impl Default for ClientConfig {
     fn default() -> Self {
-        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(), close_to_tray: true }
+        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
+            close_to_tray: true,
+            route: RouteMode::Mix,
+            jumpers: Vec::new(),
+            jumper_use: String::new(),
+            jumper_node: false,
+            jumper_node_cloud: false,
+        }
     }
 }
 
