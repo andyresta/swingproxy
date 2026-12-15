@@ -265,11 +265,6 @@ pub(crate) fn server_error(e: io::Error) -> io::Error {
     }
 }
 
-/// Is cloud jumper `id` online at the server?
-pub async fn ping(server: &Tunnel, id: &str) -> io::Result<()> {
-    server.open_tcp_confirmed(&relay("ping", id)).await.map(drop).map_err(server_error)
-}
-
 /// What the PC says first, inside the TLS.
 pub(crate) enum Hello<'a> {
     /// Already paired.

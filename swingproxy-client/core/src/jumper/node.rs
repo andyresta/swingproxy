@@ -36,6 +36,8 @@ use tokio_util::sync::CancellationToken;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEAD: usize = 8 * 1024;
 const UDP_IDLE: Duration = Duration::from_secs(120);
+/// DNS questions for this PC's network looked up at once, per UDP session.
+const DNS_AT_ONCE: usize = 32;
 /// How often the network interface is looked up again.
 const IFACE_TTL: Duration = Duration::from_secs(10);
 
@@ -827,6 +829,7 @@ async fn relay_udp(p: PendingUdp, shared: Arc<Shared>, peer: IpAddr) {
     let mut sess = p.accept();
     let tx = sess.sender();
     let mut names: HashMap<String, Option<SocketAddr>> = HashMap::new();
+    let dns_slots = Arc::new(tokio::sync::Semaphore::new(DNS_AT_ONCE));
     let (mut b4, mut b6, mut bv) = (vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]);
     let mut deadline = tokio::time::Instant::now() + UDP_IDLE;
     loop {
@@ -845,6 +848,24 @@ async fn relay_udp(p: PendingUdp, shared: Arc<Shared>, peer: IpAddr) {
             m = sess.recv_from() => {
                 let Some((dst, data)) = m else { break };
                 deadline = tokio::time::Instant::now() + UDP_IDLE;
+                // A DNS question for this PC's network (`dns::JUMPER_DNS`): answered
+                // here, also while this PC's VPN is on, so names only this network
+                // knows work for the other PC too. A few at a time; more are dropped.
+                if matches!(&dst, Addr::Socket(a) if *a == crate::dns::JUMPER_DNS) {
+                    if let Ok(slot) = dns_slots.clone().try_acquire_owned() {
+                        let (shared, d, tx) = (shared.clone(), d.clone(), tx.clone());
+                        tokio::spawn(async move {
+                            let lookup = |name: String| async move {
+                                resolve(&shared, &d, &Addr::Domain(name, 0)).await.map(|v| v.into_iter().map(|a| a.ip()).collect())
+                            };
+                            if let Some(answer) = crate::dns::answer_here(&data, lookup).await {
+                                let _ = tx.send_to(&dst, &answer);
+                            }
+                            drop(slot);
+                        });
+                    }
+                    continue;
+                }
                 if let Some(link) = via_link
                     && !matches!(&dst, Addr::Socket(a) if is_private(a.ip()))
                 {
