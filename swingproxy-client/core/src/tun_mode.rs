@@ -113,8 +113,8 @@ pub async fn run(
         args.dns = tun2proxy::ArgDns::Virtual;
     } else {
         args.dns = tun2proxy::ArgDns::OverTcp;
-        // Queries to a private address (the TUN's DNS, a Wi-Fi router) are
-        // sent here; on Linux the system DNS is set to it (it stays public there).
+        // DNS queries to the TUN's DNS address are sent here; on Linux the
+        // system DNS is set to it (it stays public there).
         #[cfg(any(windows, target_os = "macos"))]
         {
             args.dns_addr = IpAddr::V4(crate::dns::TUN_DNS);

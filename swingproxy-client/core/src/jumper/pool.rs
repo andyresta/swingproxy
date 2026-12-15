@@ -27,6 +27,11 @@ use tokio_util::sync::CancellationToken;
 pub const CHECK_EVERY: Duration = Duration::from_secs(3);
 pub const STICKY_FOR: Duration = Duration::from_secs(10 * 60);
 const STICKY_MAX: usize = 4096;
+/// Longest a Jumper Cloud check may take: through the server to the jumper,
+/// TLS with it, WebSocket (normally about four round trips to the server).
+pub const CLOUD_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+/// A Jumper Cloud that is off is tried again after this at most (it doubles from [`CHECK_EVERY`]).
+const CLOUD_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// One jumper as the app shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,25 +55,51 @@ struct Member {
     tunnel: Arc<Tunnel>,
     state: Mutex<JumperStatus>,
     conns: AtomicU64,
+    /// Jumper Cloud while off: (no new try before, the wait after the next failure).
+    retry: Mutex<(Instant, Duration)>,
 }
 
 impl Member {
+    fn is_cloud(&self) -> bool {
+        self.tunnel.relay_server().is_some()
+    }
+
     async fn check(&self, d: &DirectNet) -> Result<super::Checked, String> {
-        let (Some(id), Some(server)) = (self.entry.cloud_id(), self.tunnel.relay_server()) else {
+        if !self.is_cloud() {
             return super::check(d, &self.entry.addr, &self.entry.pin).await;
-        };
-        // Online at the server is enough here; the TLS to the jumper itself
-        // proves who it is when a connection is opened.
-        let started = Instant::now();
-        match tokio::time::timeout(super::cloud::OPEN_TIMEOUT, super::cloud::ping(server, &id)).await {
-            Ok(Ok(())) => Ok(super::Checked {
-                info: super::Info { name: self.entry.label(), ..super::Info::here() },
-                millis: started.elapsed().as_millis() as u64,
-                pin: self.entry.pin.clone(),
-            }),
-            Ok(Err(e)) => Err(e.to_string()),
-            Err(_) => Err("server VPN tidak menjawab (timeout)".into()),
         }
+        let checked = |millis| super::Checked {
+            info: super::Info { name: self.entry.label(), ..super::Info::here() },
+            millis,
+            pin: self.entry.pin.clone(),
+        };
+        // The session to the jumper itself is up (it has its own pings): on, at no cost.
+        if self.tunnel.try_current().is_some() {
+            return Ok(checked(self.state.lock().unwrap().millis.unwrap_or(0)));
+        }
+        // Off: not tried again before its time (each try goes through the server).
+        let not_yet = Instant::now() < self.retry.lock().unwrap().0;
+        if not_yet {
+            let s = self.state.lock().unwrap();
+            if s.alive == Some(false) {
+                return Err(s.reason.clone());
+            }
+        }
+        // Being registered at the server is not enough (this PC may have been
+        // removed there, or the jumper PC asleep): open the session for real.
+        // It then carries the first connections without waiting.
+        let started = Instant::now();
+        let r = match tokio::time::timeout(CLOUD_CHECK_TIMEOUT, self.tunnel.mux()).await {
+            Ok(Ok(_)) => Ok(checked(started.elapsed().as_millis() as u64)),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("jumper tidak menjawab lewat server (timeout)".into()),
+        };
+        let mut retry = self.retry.lock().unwrap();
+        *retry = match r {
+            Ok(_) => (Instant::now(), CHECK_EVERY),
+            Err(_) => (Instant::now() + retry.1, (retry.1 * 2).min(CLOUD_RETRY_MAX)),
+        };
+        r
     }
 }
 
@@ -112,7 +143,13 @@ impl Pool {
                 }
             };
             let state = JumperStatus { addr: e.addr.clone(), name: e.label(), ..JumperStatus::default() };
-            members.push(Member { entry: e.clone(), tunnel, state: Mutex::new(state), conns: AtomicU64::new(0) });
+            members.push(Member {
+                entry: e.clone(),
+                tunnel,
+                state: Mutex::new(state),
+                conns: AtomicU64::new(0),
+                retry: Mutex::new((Instant::now(), CHECK_EVERY)),
+            });
         }
         let chosen = match chosen.trim() {
             "" => None,
@@ -324,7 +361,8 @@ impl Pool {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
-        let _ = tokio::time::timeout(super::CHECK_TIMEOUT + Duration::from_secs(1), first_round).await;
+        let longest = if self.members.iter().any(Member::is_cloud) { CLOUD_CHECK_TIMEOUT } else { super::CHECK_TIMEOUT };
+        let _ = tokio::time::timeout(longest + Duration::from_secs(1), first_round).await;
         if *rx.borrow_and_update() > 0 {
             return Ok(());
         }

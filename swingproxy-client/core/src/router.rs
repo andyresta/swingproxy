@@ -37,12 +37,17 @@ impl Upstream {
         }
     }
 
-    fn pool(&self) -> Option<&Arc<Pool>> {
+    pub(crate) fn pool(&self) -> Option<&Arc<Pool>> {
         match self {
             Upstream::Jumper(p) => Some(p),
             Upstream::Mix(m) => Some(&m.pool),
             Upstream::Vpn(_) => None,
         }
+    }
+
+    /// Mix with the VPN connected.
+    pub(crate) fn mix_vpn_up(&self) -> bool {
+        matches!(self, Upstream::Mix(m) if m.vpn.try_current().is_some())
     }
 
     /// Connects (VPN) or waits for an active jumper; Mix: whichever comes first.

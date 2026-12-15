@@ -21,12 +21,15 @@ use std::net::{IpAddr, Ipv4Addr};
 /// The utun's own address and its peer (tun2proxy sets them up).
 pub const TUN_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 33);
 pub const TUN_PEER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
-/// DNS server for the system while connected: the utun's peer, so queries
-/// enter the TUN, where tun2proxy answers every port 53 query (virtual DNS).
-const TUN_DNS: &str = "10.0.0.1";
+/// DNS server the system is pointed at while connected. A reserved
+/// documentation address (RFC 5737), carried into the TUN by the /1 routes,
+/// where tun2proxy answers every port 53 query (virtual DNS). Kept OUT of the
+/// private ranges so it is not pushed off the VPN when this PC is a jumper
+/// (`jumper::PRIVATE_RANGES`). Must match [`crate::dns::TUN_DNS`].
+const TUN_DNS: &str = "192.0.2.53";
 /// DNS server for the system while the loopback relay (dns_relay.rs) runs.
 /// mDNSResponder asks a service's DNS through that service's interface
-/// (en0), so 10.0.0.1 was asked on the real network and never answered;
+/// (en0), so 192.0.2.53 was asked on the real network and never answered;
 /// loopback is reachable from any interface scope.
 pub const RELAY_DNS: &str = "127.0.0.1";
 static RELAY_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -688,14 +691,14 @@ destination: default
     fn dns_is_ours_only_when_it_is_exactly_the_tun() {
         assert!(
             DnsConf {
-                servers: vec!["10.0.0.1".into()],
+                servers: vec!["192.0.2.53".into()],
                 ..Default::default()
             }
             .is_ours()
         );
         assert!(
             !DnsConf {
-                servers: vec!["10.0.0.1".into(), "8.8.8.8".into()],
+                servers: vec!["192.0.2.53".into(), "8.8.8.8".into()],
                 ..Default::default()
             }
             .is_ours()

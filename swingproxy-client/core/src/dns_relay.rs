@@ -2,12 +2,12 @@
 //!
 //! macnet points the primary service's DNS at the TUN. mDNSResponder sends a
 //! service's queries out of that service's own interface (`scutil --dns`
-//! shows `if_index : en0`), so a query for 10.0.0.1 left through the real
+//! shows `if_index : en0`), so a query for the TUN's DNS left through the real
 //! network instead of the utun and never got an answer: every name lookup
 //! timed out while connected (apps hung, `curl` "Resolving timed out").
 //! Loopback is reachable from any interface scope (the usual dnscrypt-proxy /
 //! dnsmasq setup on macOS), so the service's DNS becomes 127.0.0.1 and this
-//! relay forwards each query from an unscoped socket to 10.0.0.1, which the
+//! relay forwards each query from an unscoped socket to the TUN's DNS, which the
 //! /1 routes carry into the TUN, where tun2proxy answers it (fake IP) or hands
 //! it to `dns.rs` (real addresses looked up through the tunnel).
 
@@ -22,7 +22,8 @@ use tokio_util::sync::CancellationToken;
 /// Where the system asks while connected.
 pub const LISTEN: &str = "127.0.0.1:53";
 /// The TUN's virtual DNS (tun2proxy answers every port 53 query in the TUN).
-const UPSTREAM: &str = "10.0.0.1:53";
+/// Must match [`crate::dns::TUN_DNS`].
+const UPSTREAM: &str = "192.0.2.53:53";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Binds 127.0.0.1:53 (UDP and TCP) and relays until `stop`. None if the

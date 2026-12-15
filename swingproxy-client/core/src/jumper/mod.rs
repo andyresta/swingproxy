@@ -832,6 +832,94 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A DNS query for `name` (one question, RD set).
+    fn dns_query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
+        let mut q = id.to_be_bytes().to_vec();
+        q.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+        for l in name.split('.') {
+            q.push(l.len() as u8);
+            q.extend_from_slice(l.as_bytes());
+        }
+        q.push(0);
+        q.extend_from_slice(&qtype.to_be_bytes());
+        q.extend_from_slice(&[0, 1]);
+        q
+    }
+
+    /// Where nothing answers DNS: a closed port on this PC (stands in for the
+    /// public resolvers, which only know public names).
+    fn no_resolver() -> Vec<SocketAddr> {
+        vec![SocketAddr::from(([127, 0, 0, 1], free_port()))]
+    }
+
+    fn router(up: crate::router::Upstream) -> crate::router::Router {
+        let rules = crate::rules::Rules::parse(crate::rules::SplitMode::Exclude, &[]).unwrap();
+        crate::router::Router::new(up, false, rules, crate::monitor::Monitor::new())
+    }
+
+    fn running_pool(rt: &tokio::runtime::Runtime, port: u16, stop: &tokio_util::sync::CancellationToken) -> Arc<pool::Pool> {
+        let entries = [JumperEntry { addr: format!("127.0.0.1:{port}"), name: "J".into(), ..Default::default() }];
+        let p = pool::Pool::new(&entries, "", Arc::default(), Arc::default(), None).unwrap();
+        rt.spawn(p.clone().run(stop.clone()));
+        rt.block_on(p.wait_active()).unwrap();
+        p
+    }
+
+    /// Full VPN with real addresses, Jumper mode: a name is looked up on the
+    /// jumper's own network ("localhost" here), which the public resolvers
+    /// do not know; as with fake IP, where the jumper gets the name.
+    #[test]
+    fn jumper_mode_names_come_from_the_jumpers_network() {
+        use crate::dns::{Resolver, answer_ips};
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let dir = temp_dir("h");
+        let pj = free_port();
+        let _jumper = Node::start_on(rt.handle(), NodeOptions { allow_lan: true, ..Default::default() }, &dir, pj).unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let pool = running_pool(&rt, pj, &stop);
+        let dns = Resolver::new().with_upstream(no_resolver());
+        let router = router(crate::router::Upstream::Jumper(pool));
+
+        let t = std::time::Instant::now();
+        let a = rt.block_on(dns.answer(&dns_query(0x1234, "localhost", 1), &router)).unwrap();
+        assert_eq!(&a[..2], &[0x12, 0x34], "the app's own ID");
+        assert_eq!(a[3] & 0x0f, 0, "NOERROR");
+        let ips = answer_ips(&a).unwrap();
+        assert!(!ips.is_empty() && ips.iter().all(|ip| ip.is_loopback()), "{ips:?}");
+        assert!(t.elapsed() < Duration::from_secs(2), "the jumper answers first: {:?}", t.elapsed());
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mix: a name the VPN's resolvers cannot answer is asked of a jumper;
+    /// its addresses then go straight to the jumper (the VPN cannot reach them).
+    #[test]
+    fn mix_asks_a_jumper_for_names_the_vpn_does_not_know() {
+        use crate::dns::{Resolver, answer_ips};
+        use crate::tunnel::Tunnel;
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let dir = temp_dir("i");
+        let (pv, pj) = (free_port(), free_port());
+        // The "VPN" refuses this PC's network; the jumper allows it.
+        let _vpn = Node::start_on(rt.handle(), NodeOptions::default(), &dir, pv).unwrap();
+        let _jumper = Node::start_on(rt.handle(), NodeOptions { allow_lan: true, ..Default::default() }, &dir, pj).unwrap();
+        let vpn = Arc::new(Tunnel::new(crate::link::Endpoint::parse(&format!("http://127.0.0.1:{pv}{PATH}")).unwrap(), Arc::default(), Arc::default()));
+        rt.block_on(vpn.mux()).unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let mix = mix::Mix::new(vpn, running_pool(&rt, pj, &stop));
+        let dns = Resolver::new().with_upstream(no_resolver());
+        let router = router(crate::router::Upstream::Mix(mix.clone()));
+
+        let a = rt.block_on(dns.answer(&dns_query(0x0042, "localhost", 1), &router)).unwrap();
+        assert_eq!(&a[..2], &[0x00, 0x42]);
+        assert_eq!(a[3] & 0x0f, 0, "answered by the jumper");
+        let ips = answer_ips(&a).unwrap();
+        assert!(!ips.is_empty() && ips.iter().all(|ip| ip.is_loopback()), "{ips:?}");
+        assert_eq!(mix.remembered(), ips.len(), "its addresses go straight to the jumper");
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// SOCKS5 CONNECT reply code (0: connected).
     async fn socks_reply(proxy: SocketAddr, dest: SocketAddr) -> u8 {
         let mut s = TcpStream::connect(proxy).await.unwrap();
@@ -898,9 +986,14 @@ mod e2e {
         assert!(rt.block_on(get_via_socks(proxy, site)).ends_with(&format!("hello from {}", site.port())));
         assert_eq!(jumper.cloud_view().devices[0].connected, 1);
 
-        // Removed on the jumper: cut off, and not let in again.
+        // Removed on the jumper: cut off, not let in again, and shown off with the
+        // reason (it is still registered at the server, which is not enough).
         jumper.revoke(&view.devices[0].fingerprint);
         wait("cut off", &|| jumper.view().clients == 0);
+        wait("shown off", &|| status.jumpers()[0].alive == Some(false));
+        let why = status.jumpers()[0].reason.clone();
+        assert!(why.contains("dicabut"), "{why}");
+        assert!(jumper.cloud_view().online, "the jumper itself is still online at the server");
         assert_ne!(rt.block_on(socks_reply(proxy, site)), 0);
         client.shutdown(Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&ds);

@@ -18,6 +18,7 @@ use crate::monitor::Route;
 use crate::tunnel::Tunnel;
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -68,6 +69,15 @@ impl Mix {
             }
         }
         m.insert(key, s);
+    }
+
+    /// Addresses only a jumper's network knows (its DNS gave them, see
+    /// `dns.rs`): their connections go straight to a jumper, as for a
+    /// destination the VPN could not reach.
+    pub fn prefer_jumper(&self, ips: &[IpAddr]) {
+        for ip in ips {
+            self.remember(ip.to_string(), Seen::Jumper);
+        }
     }
 
     /// Destinations sent to jumpers because the VPN could not reach them.
