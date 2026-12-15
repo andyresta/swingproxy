@@ -384,6 +384,12 @@ Encrypted ClientHello**.
   antivirus seperti Kaspersky tidak bingung; alamat sementara 198.18.x.x tetap bisa dipilih lewat
   **Fake IP** di Pengaturan → Lanjutan. macOS: DNS lewat relay 127.0.0.1 (lookup tidak lagi
   timeout bila DNS dari DHCP), mode VPN penuh lewat helper root, jendela terbuka lagi dari Dock.
+- ✅ 0.2.8-2: **jumper + klien jumper sekaligus** berfungsi di mode VPN penuh (DNS TUN pindah ke
+  192.0.2.53, tidak lagi terlempar keluar VPN). Dengan alamat asli, **nama domain dicari di
+  jaringan jumper**: mode Jumper bertanya ke jumper dulu, mode Mix bertanya ke jumper bila DNS
+  lewat VPN tidak mengenal namanya (dan koneksinya langsung lewat jumper). Status Jumper Cloud
+  diperiksa lewat sesi nyata ke jumper: PC yang dicabut tampil mati beserta alasannya, dan koneksi
+  pertama tidak menunggu. Jumper perlu versi ini juga untuk DNS jaringannya.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
