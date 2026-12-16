@@ -390,6 +390,8 @@ Encrypted ClientHello**.
   lewat VPN tidak mengenal namanya (dan koneksinya langsung lewat jumper). Status Jumper Cloud
   diperiksa lewat sesi nyata ke jumper: PC yang dicabut tampil mati beserta alasannya, dan koneksi
   pertama tidak menunggu. Jumper perlu versi ini juga untuk DNS jaringannya.
+- ✅ 0.2.8-3: Windows, mode VPN penuh: RAM service turun sekitar 110 MB. Ring buffer Wintun kini
+  8 MiB (seperti WireGuard untuk Windows), bukan maksimum 64 MiB × 2; kecepatan tidak berubah.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode

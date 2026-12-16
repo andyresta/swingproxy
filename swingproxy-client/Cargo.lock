@@ -3974,7 +3974,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "swingproxy-app"
-version = "0.2.8-2"
+version = "0.2.8-3"
 dependencies = [
  "anyhow",
  "eframe",
@@ -3991,7 +3991,7 @@ dependencies = [
 
 [[package]]
 name = "swingproxy-cli"
-version = "0.2.8-2"
+version = "0.2.8-3"
 dependencies = [
  "anyhow",
  "clap",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "swingproxy-core"
-version = "0.2.8-2"
+version = "0.2.8-3"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4049,7 +4049,7 @@ dependencies = [
 
 [[package]]
 name = "swingproxy-svc"
-version = "0.2.8-2"
+version = "0.2.8-3"
 dependencies = [
  "anyhow",
  "swingproxy-core",

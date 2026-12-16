@@ -1,6 +1,10 @@
 use crate::Args;
 use std::os::raw::{c_char, c_int, c_ushort};
 
+/// Size of each Wintun ring (a power of two, 128 KiB to 64 MiB).
+#[cfg(target_os = "windows")]
+const WINTUN_RING_CAPACITY: u32 = 8 * 1024 * 1024;
+
 /// # Safety
 /// Run the tun2proxy component with command line arguments
 /// Parameters:
@@ -158,6 +162,11 @@ pub async fn general_run_async(
     tun_config.platform_config(|cfg| {
         cfg.device_guid(12324323423423434234_u128);
     });
+    // SwingPRO: Wintun's two rings (send, receive) live in this process; left
+    // unset they take the maximum, 64 MiB each (128 MiB of RAM). 8 MiB, as
+    // WireGuard for Windows uses, holds thousands of packets: plenty.
+    #[cfg(target_os = "windows")]
+    tun_config.ring_capacity(WINTUN_RING_CAPACITY);
 
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     tun_config.platform_config(|cfg| {
