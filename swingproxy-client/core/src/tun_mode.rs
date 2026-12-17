@@ -21,6 +21,11 @@ pub const TUN_NAME: &str = "SwingPRO";
 
 /// How often the physical network is checked while the TUN is up.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
+/// The network counts as gone only after this many checks in a row without it.
+/// One failed check proves nothing (macOS: looking it up runs `route`, which
+/// can fail on a busy machine), and reacting drops every connection.
+#[cfg(any(windows, target_os = "macos", test))]
+const GONE_AFTER: u32 = 2;
 /// A longer gap between two checks means the computer was asleep.
 const SLEEP_GAP: Duration = Duration::from_secs(10);
 
@@ -43,6 +48,31 @@ pub enum NetEvent {
     Changed(Option<PhysIface>),
     /// The computer woke from sleep: the tunnel connection is probably dead.
     Resumed,
+}
+
+/// Decides when the physical network really changed.
+#[cfg(any(windows, target_os = "macos", test))]
+struct NetWatch<K> {
+    last: Option<K>,
+    missing: u32,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl<K: PartialEq> NetWatch<K> {
+    fn new(last: Option<K>) -> Self {
+        NetWatch { last, missing: 0 }
+    }
+
+    /// Takes the result of one check; true: the network is another one (at
+    /// once) or gone (after [`GONE_AFTER`] checks).
+    fn changed(&mut self, now: Option<K>) -> bool {
+        self.missing = if now.is_none() { self.missing.saturating_add(1) } else { 0 };
+        if now == self.last || (now.is_none() && self.missing < GONE_AFTER) {
+            return false;
+        }
+        self.last = now;
+        true
+    }
 }
 
 pub type OnNetEvent = Arc<dyn Fn(NetEvent) + Send + Sync>;
@@ -236,7 +266,8 @@ pub async fn run(
     #[cfg(target_os = "linux")]
     let _ = &bypass;
 
-    let mut last = phys.as_ref().map(PhysIface::key);
+    #[cfg(any(windows, target_os = "macos"))]
+    let mut watch = NetWatch::new(phys.as_ref().map(PhysIface::key));
     let mut tick = tokio::time::interval(WATCH_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut wall = SystemTime::now();
@@ -264,13 +295,11 @@ pub async fn run(
             };
             #[cfg(windows)]
             let p = tokio::task::spawn_blocking(PhysIface::detect).await.unwrap_or(None);
-            let key = p.as_ref().map(PhysIface::key);
-            if key != last {
+            if watch.changed(p.as_ref().map(PhysIface::key)) {
                 match &p {
                     Some(p) => tracing::info!(interface = %p.name, ip = ?p.ipv4, gateway = ?p.gateway, "jaringan berubah"),
                     None => tracing::warn!("jaringan fisik hilang"),
                 }
-                last = key;
                 #[cfg(windows)]
                 net.network_changed(p.as_ref());
                 #[cfg(target_os = "macos")]
@@ -297,7 +326,6 @@ pub async fn run(
         relay_stop.cancel();
         crate::macnet::set_relay(false);
     }
-    let _ = &mut last;
     result?;
     tracing::info!("TUN mode stopped, network settings restored");
     Ok(())
@@ -314,6 +342,21 @@ fn finish(r: Result<std::io::Result<usize>, tokio::task::JoinError>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_failed_check_is_not_a_lost_network() {
+        let mut w = NetWatch::new(Some("wifi"));
+        assert!(!w.changed(Some("wifi")));
+        assert!(!w.changed(None), "one failed check");
+        assert!(!w.changed(Some("wifi")), "back: nothing happened");
+        assert!(!w.changed(None), "counting starts over");
+        assert!(w.changed(None), "really gone");
+        assert!(!w.changed(None), "told only once");
+        assert!(w.changed(Some("wifi")), "back after a real loss");
+        assert!(w.changed(Some("hotspot")), "another network: at once");
+        assert!(!w.changed(None));
+        assert!(w.changed(Some("wifi")), "changed while a check failed");
+    }
 
     #[test]
     fn host_bits_cleared() {

@@ -20,6 +20,7 @@ const STOP_TIME: Duration = Duration::from_secs(10);
 
 pub fn run() -> i32 {
     let logs = init_logging();
+    swingproxy_core::fdlimit::raise();
     let Some((uid, _)) = swingproxy_core::privilege::invoking_user() else {
         eprintln!("swingpro --helper: jalankan sebagai root lewat aplikasi SwingPRO (SWINGPRO_UID/SUDO_UID tidak ada)");
         return 2;

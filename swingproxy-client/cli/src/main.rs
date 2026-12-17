@@ -59,6 +59,7 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,tun2proxy=warn,ipstack=warn,tun=warn")),
         )
         .init();
+    swingproxy_core::fdlimit::raise();
 
     let mut cfg = ClientConfig::load(&cli.config)?;
     if let Some(l) = cli.link {
