@@ -70,12 +70,6 @@ pub struct Snapshot {
     /// Jumper mode: the jumpers and which are active.
     #[serde(default)]
     pub jumpers: Vec<crate::jumper::pool::JumperStatus>,
-    /// Mix: the VPN is down and the jumpers carry the traffic.
-    #[serde(default)]
-    pub backup: bool,
-    /// Mix: destinations sent to jumpers because the VPN could not reach them.
-    #[serde(default)]
-    pub remembered: usize,
     pub logs: Vec<String>,
     /// Number of the next log line (the `log_from` of the next request).
     pub log_next: u64,
@@ -93,8 +87,6 @@ impl Snapshot {
             ech: s.ech.get(),
             connected_secs: s.connected_for().map(|d| d.as_secs()),
             jumpers: s.jumpers(),
-            backup: s.on_backup(),
-            remembered: s.remembered(),
             logs,
             log_next,
         }
@@ -212,8 +204,6 @@ mod tests {
             ech: EchState::Retrying,
             connected_secs: Some(5),
             jumpers: vec![crate::jumper::pool::JumperStatus { addr: "10.0.0.1".into(), alive: Some(true), ..Default::default() }],
-            backup: true,
-            remembered: 3,
             logs: vec!["x".into()],
             log_next: 9,
         };
