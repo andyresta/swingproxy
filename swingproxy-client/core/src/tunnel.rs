@@ -42,6 +42,10 @@ const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(300);
 /// First pause before ECH is tried again after it failed; doubles up to the max.
 const ECH_RETRY_MIN: Duration = Duration::from_secs(60);
 const ECH_RETRY_MAX: Duration = Duration::from_secs(600);
+/// After a failed connection attempt, new streams fail at once for this long
+/// instead of each making an attempt of its own (hundreds per second while the
+/// network is down, all for the same answer).
+const STREAM_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// How often the background task checks whether ECH can be tried again.
 const ECH_UPGRADE_CHECK: Duration = Duration::from_secs(15);
 /// The connection replaced by an ECH one is closed once its streams are done,
@@ -120,6 +124,8 @@ pub struct Tunnel {
     /// Copy of `current` readable without waiting (never blocked by a connect in progress).
     live: std::sync::Mutex<Option<Mux>>,
     tls: Option<TlsConnector>,
+    /// The last attempt, if it failed (see [`STREAM_RETRY_AFTER`]).
+    failed: std::sync::Mutex<Option<(Instant, io::Error)>>,
     /// Sockets that bypass the tunnel (DoH lookups while the TUN is up).
     direct: std::sync::Mutex<DirectNet>,
     /// The server's ECHConfigList, when it offers Encrypted Client Hello.
@@ -183,6 +189,12 @@ impl std::error::Error for Rejected {}
 /// Whether `e` means the server rejected this client (see [`Rejected`]).
 pub fn is_rejected(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|inner| inner.is::<Rejected>())
+}
+
+/// `e` again, for another caller; stays recognisable to [`is_rejected`].
+fn copy_error(e: &io::Error) -> io::Error {
+    let msg = e.to_string();
+    if is_rejected(e) { io::Error::new(e.kind(), Rejected(msg)) } else { io::Error::new(e.kind(), msg) }
 }
 
 /// The server did not accept our ECH key (it rotated its keys).
@@ -269,6 +281,7 @@ impl Tunnel {
             counters,
             current: Mutex::new(None),
             live: std::sync::Mutex::new(None),
+            failed: std::sync::Mutex::new(None),
             tls,
             direct: std::sync::Mutex::new(DirectNet::plain()),
             ech: std::sync::Mutex::new(None),
@@ -316,6 +329,7 @@ impl Tunnel {
         *self.direct.lock().unwrap() = d;
         // Another network: it may well let ECH through.
         self.ech_retry.lock().unwrap().reset();
+        self.failed.lock().unwrap().take();
     }
 
     fn direct(&self) -> DirectNet {
@@ -378,15 +392,44 @@ impl Tunnel {
         &self.counters
     }
 
-    /// The live connection, connecting first if needed.
+    /// The live connection, connecting first if needed. Always tries: for the
+    /// callers that keep the tunnel up and pause between attempts themselves.
     pub async fn mux(&self) -> io::Result<Mux> {
+        self.mux_or_connect(false).await
+    }
+
+    /// Like [`mux`](Self::mux) for one stream: right after a failed attempt it
+    /// fails with the same error instead of connecting again.
+    async fn stream_mux(&self) -> io::Result<Mux> {
+        self.mux_or_connect(true).await
+    }
+
+    /// The error of an attempt that failed less than [`STREAM_RETRY_AFTER`] ago.
+    fn just_failed(&self) -> Option<io::Error> {
+        let f = self.failed.lock().unwrap();
+        let (at, e) = f.as_ref()?;
+        (at.elapsed() < STREAM_RETRY_AFTER).then(|| copy_error(e))
+    }
+
+    async fn mux_or_connect(&self, for_stream: bool) -> io::Result<Mux> {
         let mut cur = self.current.lock().await;
         if let Some(m) = cur.as_ref()
             && !m.is_closed()
         {
             return Ok(m.clone());
         }
-        let (m, addr, hidden) = self.connect().await?;
+        // Checked with the lock held: streams that waited for an attempt share its result.
+        if for_stream && let Some(e) = self.just_failed() {
+            return Err(e);
+        }
+        let (m, addr, hidden) = match self.connect().await {
+            Ok(c) => c,
+            Err(e) => {
+                *self.failed.lock().unwrap() = Some((Instant::now(), copy_error(&e)));
+                return Err(e);
+            }
+        };
+        self.failed.lock().unwrap().take();
         *cur = Some(m.clone());
         *self.live.lock().unwrap() = Some(m.clone());
         *self.live_addr.lock().unwrap() = Some(addr);
@@ -479,9 +522,9 @@ impl Tunnel {
     /// target (see [`Mux::open_tcp_eager`]): the request and the first bytes
     /// travel together, saving one round trip to the server per connection.
     pub async fn open_tcp(&self, target: &Addr) -> io::Result<MuxStream> {
-        let m = self.mux().await?;
+        let m = self.stream_mux().await?;
         match m.open_tcp_eager(target) {
-            Err(_) if m.is_closed() => self.mux().await?.open_tcp_eager(target),
+            Err(_) if m.is_closed() => self.stream_mux().await?.open_tcp_eager(target),
             r => r,
         }
     }
@@ -489,14 +532,14 @@ impl Tunnel {
     /// Opens a stream and waits until the server reached `target` (an error
     /// if it could not): to know whether a destination works through the VPN.
     pub async fn open_tcp_confirmed(&self, target: &Addr) -> io::Result<MuxStream> {
-        let m = self.mux().await?;
+        let m = self.stream_mux().await?;
         m.open_tcp(target).await
     }
 
     pub async fn open_udp(&self) -> io::Result<UdpSession> {
-        let m = self.mux().await?;
+        let m = self.stream_mux().await?;
         match m.open_udp().await {
-            Err(_) if m.is_closed() => self.mux().await?.open_udp().await,
+            Err(_) if m.is_closed() => self.stream_mux().await?.open_udp().await,
             r => r,
         }
     }
@@ -792,6 +835,51 @@ mod tests {
         assert!(t.try_current().is_some_and(|m| !m.is_closed()));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(first.is_closed(), "the replaced connection had no streams: closed");
+    }
+
+    #[test]
+    fn copied_error_keeps_the_rejection() {
+        let no = io::Error::new(io::ErrorKind::PermissionDenied, Rejected("ditolak".into()));
+        let c = copy_error(&no);
+        assert!(is_rejected(&c));
+        assert_eq!((c.kind(), c.to_string()), (no.kind(), no.to_string()));
+        assert!(!is_rejected(&copy_error(&io::Error::other("putus"))));
+    }
+
+    /// Streams opened while the server is unreachable share one attempt.
+    #[tokio::test]
+    async fn streams_do_not_hammer_an_unreachable_server() {
+        // Accepts and hangs up: every attempt is counted, and fails.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = attempts.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                n.fetch_add(1, Ordering::SeqCst);
+                drop(s);
+            }
+        });
+        let ep = Endpoint { tls: false, host: "127.0.0.1".into(), port, path: "/x".into(), token: String::new() };
+        let t = Arc::new(Tunnel::new(ep, Arc::new(Counters::default()), Arc::new(EchView::default())));
+        let target = Addr::Domain("example.com".into(), 443);
+        let streams: Vec<_> = (0..50)
+            .map(|_| {
+                let (t, target) = (t.clone(), target.clone());
+                tokio::spawn(async move { t.open_tcp(&target).await.is_err() })
+            })
+            .collect();
+        for s in streams {
+            assert!(s.await.unwrap());
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "one attempt for all of them");
+
+        assert!(t.mux().await.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "the supervisor always tries");
+
+        t.set_direct(DirectNet::plain());
+        assert!(t.open_tcp(&target).await.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 3, "another network: tried at once");
     }
 
     #[test]

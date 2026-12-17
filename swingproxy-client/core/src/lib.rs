@@ -8,6 +8,7 @@ pub mod dns;
 pub mod dns_relay;
 pub mod doh;
 pub mod engine;
+pub mod fdlimit;
 pub mod inbound;
 pub mod link;
 #[cfg(any(target_os = "macos", test))]
