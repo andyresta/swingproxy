@@ -15,7 +15,6 @@
 
 pub mod cloud;
 pub mod discover;
-pub mod mix;
 pub mod node;
 pub mod pool;
 pub mod via;
@@ -608,120 +607,6 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Mix: the VPN first, jumpers while it is down, back to the VPN when it returns.
-    /// A second jumper stands in for the VPN server (same protocol).
-    #[test]
-    fn mix_uses_jumpers_while_the_vpn_is_down() {
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let dir = temp_dir("c");
-        let (pv, pj) = (free_port(), free_port());
-        let opts = NodeOptions { allow_lan: true, ..Default::default() };
-        let vpn = Node::start_on(rt.handle(), opts, &dir, pv).unwrap();
-        let _jumper = Node::start_on(rt.handle(), opts, &dir, pj).unwrap();
-        let proxy = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let cfg = ClientConfig {
-            link: format!("http://127.0.0.1:{pv}{PATH}"),
-            listen: proxy.to_string(),
-            fallback_direct: false,
-            route: RouteMode::Mix,
-            jumpers: vec![JumperEntry { addr: format!("127.0.0.1:{pj}"), name: "J".into(), ..Default::default() }],
-            ..ClientConfig::default()
-        };
-        let mut engine = Engine::new(rt.handle().clone());
-        engine.start(cfg);
-        let wait = |what: &str, ok: &dyn Fn() -> bool| {
-            let until = std::time::Instant::now() + Duration::from_secs(25);
-            while !ok() {
-                assert!(std::time::Instant::now() < until, "timeout: {what} ({:?})", engine.status().phase());
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        let status = engine.status();
-        wait("connected", &|| status.phase() == Phase::Connected && vpn.view().clients == 1);
-        let jumped = || status.jumpers()[0].conns;
-        let get = |n: u8| {
-            let s = rt.block_on(web_on(n));
-            assert!(rt.block_on(get_via_socks(proxy, s)).ends_with(&format!("hello from {}", s.port())));
-        };
-        get(2);
-        assert_eq!(jumped(), 0, "VPN up: through the VPN");
-        assert!(!status.on_backup());
-
-        drop(vpn);
-        wait("on backup", &|| status.on_backup());
-        assert_eq!(status.phase(), Phase::Connected, "still working, through the jumper");
-        get(3);
-        assert_eq!(jumped(), 1, "VPN down: through the jumper");
-
-        let vpn = Node::start_on(rt.handle(), opts, &dir, pv).unwrap();
-        wait("VPN back", &|| !status.on_backup() && vpn.view().clients == 1);
-        get(4);
-        assert_eq!(jumped(), 1, "VPN back: through the VPN again");
-        engine.shutdown(Duration::from_secs(5));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Mix remembers, for the session, destinations the VPN cannot reach:
-    /// they go straight to a jumper. Gone after a reconnect.
-    /// The "VPN" here refuses this PC's network; the jumper allows it.
-    #[test]
-    fn mix_remembers_what_the_vpn_cannot_reach() {
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let dir = temp_dir("d");
-        let (pv, pj) = (free_port(), free_port());
-        let _vpn = Node::start_on(rt.handle(), NodeOptions::default(), &dir, pv).unwrap();
-        let _jumper = Node::start_on(rt.handle(), NodeOptions { allow_lan: true, ..Default::default() }, &dir, pj).unwrap();
-        let proxy = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let link = format!("http://127.0.0.1:{pv}{PATH}");
-        let mut engine = Engine::new(rt.handle().clone());
-        let status = engine.status();
-        let wait = |what: &str, ok: &dyn Fn() -> bool| {
-            let until = std::time::Instant::now() + Duration::from_secs(20);
-            while !ok() {
-                assert!(std::time::Instant::now() < until, "timeout: {what} ({:?})", status.phase());
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        };
-
-        // Mix is the default; without jumpers it is just the VPN.
-        let base = ClientConfig { link, listen: proxy.to_string(), fallback_direct: false, ..ClientConfig::default() };
-        assert_eq!(base.route, RouteMode::Mix);
-        engine.start(base.clone());
-        wait("connected", &|| status.phase() == Phase::Connected);
-        assert!(status.jumpers().is_empty());
-        engine.shutdown(Duration::from_secs(5));
-
-        let cfg = ClientConfig { jumpers: vec![JumperEntry { addr: format!("127.0.0.1:{pj}"), name: "J".into(), ..Default::default() }], ..base };
-        engine.start(cfg.clone());
-        wait("connected", &|| status.phase() == Phase::Connected && status.jumpers().first().is_some_and(|j| j.alive == Some(true)));
-        assert!(!status.on_backup());
-        let site = rt.block_on(web_on(7));
-        let get = || assert!(rt.block_on(get_via_socks(proxy, site)).ends_with(&format!("hello from {}", site.port())));
-        let jumped = || status.jumpers()[0].conns;
-
-        // First time: the VPN cannot reach it; the same connection goes through the jumper.
-        let t = std::time::Instant::now();
-        get();
-        assert!(t.elapsed() < Duration::from_secs(3), "no long wait: {:?}", t.elapsed());
-        assert_eq!(jumped(), 1);
-        wait("remembered", &|| status.remembered() == 1);
-        // Remembered: straight to the jumper.
-        get();
-        get();
-        assert_eq!(jumped(), 3);
-        assert_eq!(status.remembered(), 1);
-        let v = engine.monitor().view(&MonitorQuery::default());
-        assert_eq!(v.jumpers, ["J"]);
-
-        // A new session forgets.
-        engine.shutdown(Duration::from_secs(5));
-        engine.start(cfg);
-        wait("connected again", &|| status.phase() == Phase::Connected);
-        assert_eq!(status.remembered(), 0);
-        engine.shutdown(Duration::from_secs(5));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A jumper answers a search; a stopped one does not; this PC is skipped.
     #[test]
     fn search_finds_jumpers() {
@@ -887,35 +772,6 @@ mod e2e {
         let ips = answer_ips(&a).unwrap();
         assert!(!ips.is_empty() && ips.iter().all(|ip| ip.is_loopback()), "{ips:?}");
         assert!(t.elapsed() < Duration::from_secs(2), "the jumper answers first: {:?}", t.elapsed());
-        stop.cancel();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Mix: a name the VPN's resolvers cannot answer is asked of a jumper;
-    /// its addresses then go straight to the jumper (the VPN cannot reach them).
-    #[test]
-    fn mix_asks_a_jumper_for_names_the_vpn_does_not_know() {
-        use crate::dns::{Resolver, answer_ips};
-        use crate::tunnel::Tunnel;
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let dir = temp_dir("i");
-        let (pv, pj) = (free_port(), free_port());
-        // The "VPN" refuses this PC's network; the jumper allows it.
-        let _vpn = Node::start_on(rt.handle(), NodeOptions::default(), &dir, pv).unwrap();
-        let _jumper = Node::start_on(rt.handle(), NodeOptions { allow_lan: true, ..Default::default() }, &dir, pj).unwrap();
-        let vpn = Arc::new(Tunnel::new(crate::link::Endpoint::parse(&format!("http://127.0.0.1:{pv}{PATH}")).unwrap(), Arc::default(), Arc::default()));
-        rt.block_on(vpn.mux()).unwrap();
-        let stop = tokio_util::sync::CancellationToken::new();
-        let mix = mix::Mix::new(vpn, running_pool(&rt, pj, &stop));
-        let dns = Resolver::new().with_upstream(no_resolver());
-        let router = router(crate::router::Upstream::Mix(mix.clone()));
-
-        let a = rt.block_on(dns.answer(&dns_query(0x0042, "localhost", 1), &router)).unwrap();
-        assert_eq!(&a[..2], &[0x00, 0x42]);
-        assert_eq!(a[3] & 0x0f, 0, "answered by the jumper");
-        let ips = answer_ips(&a).unwrap();
-        assert!(!ips.is_empty() && ips.iter().all(|ip| ip.is_loopback()), "{ips:?}");
-        assert_eq!(mix.remembered(), ips.len(), "its addresses go straight to the jumper");
         stop.cancel();
         let _ = std::fs::remove_dir_all(&dir);
     }

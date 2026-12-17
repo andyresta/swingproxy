@@ -184,7 +184,7 @@ impl IpStackTcpStream {
         destroy_messenger: Option<::tokio::sync::oneshot::Sender<()>>,
         config: Arc<TcpConfig>,
     ) -> Result<IpStackTcpStream, IpStackError> {
-        let tcb = Tcb::new(
+        let mut tcb = Tcb::new(
             SeqNum(tcp.sequence_number),
             mtu,
             config.max_unacked_bytes,
@@ -193,6 +193,12 @@ impl IpStackTcpStream {
             config.rto,
             config.max_retransmit_count,
         );
+        // SwingPRO patch: segments to the app stay within the MSS of its SYN.
+        for opt in tcp.options_iterator().flatten() {
+            if let etherparse::TcpOptionElement::MaximumSegmentSize(mss) = opt {
+                tcb.set_peer_mss(mss);
+            }
+        }
         let tuple = NetworkTuple::new(src_addr, dst_addr, true);
         if !tcp.syn {
             if !tcp.rst

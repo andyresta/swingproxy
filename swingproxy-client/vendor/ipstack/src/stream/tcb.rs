@@ -48,6 +48,8 @@ pub(crate) struct Tcb {
     seq: SeqNum,
     ack: SeqNum,
     mtu: u16,
+    /// SwingPRO patch: the MSS the app announced in its SYN (u16::MAX: none).
+    peer_mss: u16,
     last_received_ack: SeqNum,
     send_window: u16,
     state: TcpState,
@@ -80,6 +82,7 @@ impl Tcb {
             seq: seq.into(),
             ack,
             mtu,
+            peer_mss: u16::MAX,
             last_received_ack: seq.into(),
             send_window: u16::MAX,
             state: TcpState::Listen,
@@ -98,7 +101,18 @@ impl Tcb {
     pub fn calculate_payload_max_len(&self, ip_header_size: usize, tcp_header_size: usize) -> usize {
         let send_window = self.get_send_window() as usize;
         let mtu = self.get_mtu() as usize;
-        std::cmp::min(send_window, mtu.saturating_sub(ip_header_size + tcp_header_size))
+        // SwingPRO patch: never more than the app's MSS. The TUN's MTU can be
+        // far larger (65535 on Windows) than the path to the app: a VM or WSL
+        // behind a 1500-byte virtual adapter drops the bigger segments.
+        let mss = self.peer_mss as usize;
+        std::cmp::min(send_window, mtu.saturating_sub(ip_header_size + tcp_header_size)).min(mss)
+    }
+
+    /// SwingPRO patch: the MSS from the app's SYN (0 is ignored).
+    pub(super) fn set_peer_mss(&mut self, mss: u16) {
+        if mss > 0 {
+            self.peer_mss = mss;
+        }
     }
 
     pub fn update_duplicate_ack_count(&mut self, rcvd_ack: SeqNum) {

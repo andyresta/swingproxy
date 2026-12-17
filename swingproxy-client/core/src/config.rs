@@ -18,23 +18,22 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RouteMode {
-    /// Everything through the VPN server.
+    /// Everything through the VPN server. Also what a saved "mix" (a route
+    /// mode that no longer exists) becomes.
+    #[default]
+    #[serde(alias = "mix")]
     Vpn,
     /// Everything through jumpers (other PCs running SwingPRO).
     Jumper,
-    /// The VPN server; jumpers while it cannot be reached, and for
-    /// destinations it cannot reach. Without jumpers: the same as `Vpn`.
-    #[default]
-    Mix,
 }
 
 impl RouteMode {
     pub fn uses_vpn(self) -> bool {
-        self != RouteMode::Jumper
+        self == RouteMode::Vpn
     }
 
     pub fn uses_jumpers(self) -> bool {
-        self != RouteMode::Vpn
+        self == RouteMode::Jumper
     }
 }
 
@@ -76,7 +75,7 @@ pub struct ClientConfig {
     /// connection keeps running. Off = closing the window quits.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    /// VPN server, jumpers (other PCs running SwingPRO), or VPN with jumpers as backup.
+    /// VPN server, or jumpers (other PCs running SwingPRO).
     #[serde(default)]
     pub route: RouteMode,
     /// The jumpers, checked when added (see `jumper.rs`).
@@ -106,7 +105,7 @@ impl Default for ClientConfig {
     fn default() -> Self {
         ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fake_ip: false, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
             close_to_tray: true,
-            route: RouteMode::Mix,
+            route: RouteMode::Vpn,
             jumpers: Vec::new(),
             jumper_use: String::new(),
             jumper_node: false,
@@ -156,5 +155,21 @@ impl ClientConfig {
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mix no longer exists: a config saved with it (or without a route) uses the VPN.
+    #[test]
+    fn old_mix_route_becomes_vpn() {
+        assert_eq!(ClientConfig::default().route, RouteMode::Vpn);
+        let cfg: ClientConfig = toml::from_str("route = \"mix\"").unwrap();
+        assert_eq!(cfg.route, RouteMode::Vpn);
+        let cfg: ClientConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.route, RouteMode::Vpn);
+        assert_eq!(toml::to_string(&cfg).unwrap().lines().find(|l| l.starts_with("route")), Some("route = \"vpn\""));
     }
 }

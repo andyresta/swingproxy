@@ -3,7 +3,6 @@
 //! rules, fallback).
 
 use crate::direct::DirectNet;
-use crate::jumper::mix::Mix;
 use crate::jumper::pool::Pool;
 use crate::monitor::{Monitor, Route};
 use crate::rules::Rules;
@@ -21,18 +20,12 @@ use tokio::net::TcpStream;
 pub enum Upstream {
     Vpn(Arc<Tunnel>),
     Jumper(Arc<Pool>),
-    /// The VPN; jumpers while it is down and for what it cannot reach (see `jumper/mix.rs`).
-    Mix(Arc<Mix>),
 }
-
-/// Mix: how often "is the VPN back?" may be tried at most.
-const MIX_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Upstream {
     fn tunnel(&self) -> Option<&Arc<Tunnel>> {
         match self {
             Upstream::Vpn(t) => Some(t),
-            Upstream::Mix(m) => Some(&m.vpn),
             Upstream::Jumper(_) => None,
         }
     }
@@ -40,42 +33,19 @@ impl Upstream {
     pub(crate) fn pool(&self) -> Option<&Arc<Pool>> {
         match self {
             Upstream::Jumper(p) => Some(p),
-            Upstream::Mix(m) => Some(&m.pool),
             Upstream::Vpn(_) => None,
         }
     }
 
-    /// Mix with the VPN connected.
-    pub(crate) fn mix_vpn_up(&self) -> bool {
-        matches!(self, Upstream::Mix(m) if m.vpn.try_current().is_some())
-    }
-
-    /// Connects (VPN) or waits for an active jumper; Mix: whichever comes first.
+    /// Connects (VPN) or waits for an active jumper.
     pub async fn connect(&self) -> io::Result<()> {
         match self {
             Upstream::Vpn(t) => t.mux().await.map(|_| ()),
             Upstream::Jumper(p) => p.wait_active().await,
-            Upstream::Mix(m) => {
-                let vpn = async { m.vpn.mux().await.map(|_| ()) };
-                let jumper = m.pool.wait_active();
-                tokio::pin!(vpn, jumper);
-                // A refused VPN (wrong key) must not stop the jumpers: plain error here.
-                let both = |v: io::Error, j: io::Error| io::Error::new(j.kind(), format!("VPN: {v}; {j}"));
-                tokio::select! {
-                    r = &mut vpn => match r {
-                        Ok(()) => Ok(()),
-                        Err(v) => jumper.await.map_err(|j| both(v, j)),
-                    },
-                    r = &mut jumper => match r {
-                        Ok(()) => Ok(()),
-                        Err(j) => vpn.await.map_err(|v| both(v, j)),
-                    },
-                }
-            }
         }
     }
 
-    /// Resolves when nothing is left: VPN lost / no jumper active / Mix: both.
+    /// Resolves when nothing is left: VPN lost / no jumper active.
     pub async fn lost(&self) {
         match self {
             Upstream::Vpn(t) => {
@@ -84,27 +54,14 @@ impl Upstream {
                 }
             }
             Upstream::Jumper(p) => p.wait_lost().await,
-            Upstream::Mix(..) => {
-                while !self.is_down() {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                }
-            }
         }
     }
 
     pub fn is_down(&self) -> bool {
-        let vpn_down = self.tunnel().is_none_or(|t| t.try_current().is_none());
-        let jumper_down = self.pool().is_none_or(|p| !p.any_active());
         match self {
-            Upstream::Vpn(_) => vpn_down,
-            Upstream::Jumper(_) => jumper_down,
-            Upstream::Mix(..) => vpn_down && jumper_down,
+            Upstream::Vpn(t) => t.try_current().is_none(),
+            Upstream::Jumper(p) => !p.any_active(),
         }
-    }
-
-    /// Mix: the VPN is down and the jumpers carry the traffic.
-    pub fn on_backup(&self) -> bool {
-        matches!(self, Upstream::Mix(m) if m.on_backup())
     }
 
     pub fn set_direct(&self, d: DirectNet) {
@@ -146,7 +103,6 @@ impl Upstream {
         match self {
             Upstream::Vpn(t) => t.open_tcp(target).await.map(|s| (s, Route::Vpn)),
             Upstream::Jumper(p) => p.open_tcp(target).await.map(|(s, i)| (s, Route::Jumper(i as u16))),
-            Upstream::Mix(m) => m.open_tcp(target).await,
         }
     }
 
@@ -154,39 +110,6 @@ impl Upstream {
         match self {
             Upstream::Vpn(t) => t.open_udp().await.map(|s| (s, Route::Vpn)),
             Upstream::Jumper(p) => p.open_udp().await.map(|(s, i)| (s, Route::Jumper(i as u16))),
-            Upstream::Mix(m) => m.open_udp().await,
-        }
-    }
-}
-
-/// Mix: keeps (re)connecting the VPN in the background, so traffic moves
-/// back from the jumpers as soon as it is reachable again.
-pub async fn mix_vpn_loop(t: Arc<Tunnel>, stop: tokio_util::sync::CancellationToken) {
-    let mut wait = std::time::Duration::from_secs(1);
-    loop {
-        if let Some(m) = t.try_current() {
-            wait = std::time::Duration::from_secs(1);
-            tokio::select! {
-                _ = stop.cancelled() => return,
-                _ = m.closed() => tracing::warn!("mix: VPN terputus, koneksi baru lewat jumper"),
-            }
-            continue;
-        }
-        let r = tokio::select! {
-            _ = stop.cancelled() => return,
-            r = tokio::time::timeout(std::time::Duration::from_secs(25), t.mux()) => r,
-        };
-        match r {
-            Ok(Ok(_)) => tracing::info!("mix: VPN tersambung, koneksi baru kembali lewat VPN"),
-            Ok(Err(e)) => tracing::debug!("mix: VPN belum bisa: {e}"),
-            Err(_) => tracing::debug!("mix: VPN belum menjawab"),
-        }
-        if t.try_current().is_none() {
-            tokio::select! {
-                _ = stop.cancelled() => return,
-                _ = tokio::time::sleep(wait) => {}
-            }
-            wait = (wait * 2).min(MIX_RETRY_MAX);
         }
     }
 }
