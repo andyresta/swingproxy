@@ -225,27 +225,19 @@ Tombol grafik batang di kanan atas (sebelah roda gigi) membuka jendela **Monitor
 - Di mode VPN penuh, tun2proxy memberi tahu socket asal tiap koneksi lewat patch kecil
   (`vendor/tun2proxy`, lihat `VENDORED.md`). Data yang lewat tidak diubah.
 
-## Jalur: VPN, Jumper, Mix
+## Jalur: VPN, Jumper
 
-Pengaturan → Koneksi → **Jalur** (bawaan: **Mix**):
+Pengaturan → Koneksi → **Jalur** (bawaan: **VPN**):
 
 | Jalur | Trafik keluar ke internet lewat |
 |---|---|
 | **VPN** | server SwingPRO (VPS), seperti biasa |
 | **Jumper** | PC lain yang memasang SwingPRO (jumper); link server tidak dipakai |
-| **Mix** | server VPN; selama VPN gagal/putus, lewat jumper yang aktif, lalu kembali ke VPN begitu bisa |
 
-Mix tanpa jumper di daftar sama dengan VPN. Di Mix, kalau VPN tersambung tetapi sebuah alamat
-(domain atau IP) tidak bisa dibuka lewat VPN (server VPN tidak bisa tersambung ke sana, atau tidak
-menjawab dalam 8 detik), koneksi itu langsung dialihkan ke jumper, dan alamat itu **diingat**: koneksi
-berikutnya ke alamat yang sama langsung lewat jumper tanpa mencoba VPN lagi. Ingatan ini hanya untuk
-satu sesi: hilang saat disconnect/connect (mengganti mode juga butuh sambung ulang). VPN yang putus
-seluruhnya tidak dicatat sebagai kegagalan alamat. Koneksi pertama ke setiap alamat baru menunggu
-konfirmasi server (satu kali bolak-balik); selanjutnya secepat mode VPN. Yang dikenali hanya "tidak
-bisa tersambung"; situs yang tersambung tetapi menolak IP VPS (misalnya halaman 403) tidak terdeteksi.
+Pengaturan lama yang masih tersimpan dengan jalur Mix (sudah dihapus) otomatis dibaca sebagai VPN.
 
-Split tunnel berlaku di ketiga jalur. "Pakai jaringan biasa kalau VPN gagal" baru dipakai kalau
-tidak ada jalur lain sama sekali (Mix: VPN *dan* semua jumper mati).
+Split tunnel berlaku di kedua jalur. "Pakai jaringan biasa kalau VPN gagal" baru dipakai kalau
+tidak ada jalur lain sama sekali (Jumper: semua jumper mati).
 
 **Menjadikan PC jumper** (di PC yang meminjamkan koneksinya): Pengaturan → *Jadikan PC ini jumper*.
 - SwingPRO menerima PC lain di port **TCP 45445**, dan menjawab pencarian di **UDP 45445**
@@ -306,7 +298,7 @@ router dan tetap jalan di belakang NAT/CGNAT.
 
 Setelah itu PC pengguna tercatat di daftar "Perangkat yang dipasangkan" di PC jumper; **Cabut**
 langsung memutus dan menghapus izinnya. Jumper Cloud dipakai seperti jumper lain (bergiliran, pakai
-hanya ini, Mix) dan trafiknya juga keluar seolah-olah dari PC jumper.
+hanya ini) dan trafiknya juga keluar seolah-olah dari PC jumper.
 
 Keamanan:
 - Di dalam koneksi lewat server, kedua PC memakai TLS 1.3 dengan kunci masing-masing (dibuat saat
@@ -392,6 +384,10 @@ Encrypted ClientHello**.
   pertama tidak menunggu. Jumper perlu versi ini juga untuk DNS jaringannya.
 - ✅ 0.2.8-3: Windows, mode VPN penuh: RAM service turun sekitar 110 MB. Ring buffer Wintun kini
   8 MiB (seperti WireGuard untuk Windows), bukan maksimum 64 MiB × 2; kecepatan tidak berubah.
+- ✅ 0.2.8-4: mode VPN penuh: WSL, Docker (`docker pull`) dan VM lain tidak lagi macet. Ukuran
+  segmen TCP ke aplikasi kini mengikuti MSS yang diminta aplikasi itu (dulu mengikuti MTU TUN 65535,
+  sehingga paket besar dibuang di adapter virtual 1500 byte). Jalur **Mix** dihapus: tinggal VPN
+  dan Jumper; pengaturan lama "mix" otomatis menjadi VPN.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
@@ -409,7 +405,7 @@ core/src/
   privilege.rs cek admin/root, relaunch sebagai Administrator (UAC / dialog password macOS / pkexec)
   service/     protokol aplikasi <-> layanan; Windows: named pipe (server + klien)
   monitor/     monitor koneksi: aplikasi -> tujuan, data, jalur; Windows: PID -> program/layanan
-  jumper/      jumper: node (PC ini jadi jumper, port 45445) dan pool (cek, bergiliran, cadangan Mix)
+  jumper/      jumper: node (PC ini jadi jumper, port 45445) dan pool (cek, bergiliran)
 cli/           swingpro-cli
 app/           swingpro (UI egui)
 svc/           swingpro-svc (layanan Windows untuk mode VPN penuh tanpa admin)

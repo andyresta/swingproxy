@@ -1,4 +1,4 @@
-//! Settings for jumpers: the route (VPN / Jumper / Mix), the list of
+//! Settings for jumpers: the route (VPN / Jumper), the list of
 //! jumpers with their live state, and "this PC is a jumper".
 //!
 //! While connected the engine checks the jumpers and the list shows its
@@ -293,17 +293,13 @@ impl JumperUi {
 
     // ------------------------------------------------------------ route + list
 
-    /// VPN / Jumper / Mix (inside the "Koneksi" card).
+    /// VPN / Jumper (inside the "Koneksi" card).
     pub fn route_choice(ui: &mut Ui, p: &Pal, cfg: &mut ClientConfig) {
         ui.label(RichText::new("Jalur").strong());
-        widgets::segmented(ui, p, &mut cfg.route, &[(RouteMode::Vpn, "VPN"), (RouteMode::Jumper, "Jumper"), (RouteMode::Mix, "Mix")]);
+        widgets::segmented(ui, p, &mut cfg.route, &[(RouteMode::Vpn, "VPN"), (RouteMode::Jumper, "Jumper")]);
         let desc = match cfg.route {
             RouteMode::Vpn => "Semua lewat server VPN.",
             RouteMode::Jumper => "Semua lewat jumper (PC lain yang memasang SwingPRO). Link server tidak dipakai.",
-            RouteMode::Mix => {
-                "Lewat server VPN dulu. Kalau VPN putus, atau alamat tertentu tidak bisa dibuka lewat VPN, lewat jumper yang aktif. \
-                 Alamat yang gagal lewat VPN diingat selama sesi ini, jadi langsung lewat jumper. Tanpa jumper: sama dengan VPN."
-            }
         };
         ui.add(egui::Label::new(RichText::new(desc).small().color(p.weak)).wrap());
     }
@@ -319,7 +315,7 @@ impl JumperUi {
         widgets::card(ui, p, |ui| {
             if !cfg.route.uses_jumpers() {
                 ui.add(
-                    egui::Label::new(RichText::new("Dipakai saat Jalur = Jumper atau Mix.").small().color(p.weak)).wrap(),
+                    egui::Label::new(RichText::new("Dipakai saat Jalur = Jumper.").small().color(p.weak)).wrap(),
                 );
                 ui.add_space(6.0);
             }

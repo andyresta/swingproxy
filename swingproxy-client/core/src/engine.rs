@@ -57,10 +57,6 @@ pub struct Status {
     pub ech: Arc<crate::tunnel::EchView>,
     /// Jumper mode: every jumper and whether it is active (live).
     pub jumpers: Arc<Mutex<Vec<JumperStatus>>>,
-    /// Mix: the VPN is down and the jumpers carry the traffic.
-    pub backup: std::sync::atomic::AtomicBool,
-    /// Mix: destinations sent to jumpers because the VPN could not reach them.
-    pub remembered: std::sync::atomic::AtomicUsize,
 }
 
 impl Status {
@@ -100,18 +96,6 @@ impl Status {
         self.counters.rx.store(s.rx, std::sync::atomic::Ordering::Relaxed);
         self.ech.set(s.ech);
         *self.jumpers.lock().unwrap() = s.jumpers.clone();
-        self.backup.store(s.backup, std::sync::atomic::Ordering::Relaxed);
-        self.remembered.store(s.remembered, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Mix: destinations sent to jumpers because the VPN could not reach them.
-    pub fn remembered(&self) -> usize {
-        self.remembered.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Mix: the VPN is down and the jumpers carry the traffic.
-    pub fn on_backup(&self) -> bool {
-        self.backup.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Jumper mode: the jumpers and which are active.
@@ -229,21 +213,6 @@ fn net_event_handler(up: Upstream, router: Arc<Router>) -> tun_mode::OnNetEvent 
     })
 }
 
-/// Mix: keeps [`Status::on_backup`] and [`Status::remembered`] current.
-async fn show_mix(mix: Arc<crate::jumper::mix::Mix>, status: Arc<Status>, stop: CancellationToken) {
-    use std::sync::atomic::Ordering::Relaxed;
-    loop {
-        status.backup.store(mix.on_backup(), Relaxed);
-        status.remembered.store(mix.remembered(), Relaxed);
-        tokio::select! {
-            _ = stop.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-        }
-    }
-    status.backup.store(false, Relaxed);
-    status.remembered.store(0, Relaxed);
-}
-
 /// Resolves when the TUN task ends on its own (an error); never if there is no TUN.
 async fn tun_exited(tun: &mut Option<TunHandle>) -> anyhow::Error {
     match tun.as_mut() {
@@ -264,10 +233,8 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
         .map_err(|errs| anyhow!("aturan split tunnel tidak valid:
 {}", errs.join("
 ")))?;
-    // Jumpers: other PCs running SwingPRO (all traffic, or as the VPN's backup).
-    // Mix without jumpers is just the VPN.
-    let jumpers_on = cfg.route == RouteMode::Jumper || (cfg.route == RouteMode::Mix && !cfg.jumpers.is_empty());
-    let pool = if jumpers_on {
+    // Jumpers: other PCs running SwingPRO, carrying all traffic.
+    let pool = if cfg.route.uses_jumpers() {
         // Jumper Cloud goes through the SwingPRO server: its own connection
         // there (counted separately: the jumper tunnels inside count the traffic).
         let server = if cfg.jumpers.iter().any(|j| j.cloud_id().is_some()) {
@@ -299,14 +266,7 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
             tracing::info!(jumpers = cfg.jumpers.len(), "mode jumper: lewat PC lain, bukan server VPN");
             Upstream::Jumper(p)
         }
-        (Some(t), Some(p)) => {
-            tracing::info!(jumpers = cfg.jumpers.len(), "mode mix: lewat VPN, jumper sebagai cadangan");
-            tokio::spawn(crate::router::mix_vpn_loop(t.clone(), stop.child_token()));
-            let mix = crate::jumper::mix::Mix::new(t, p);
-            tokio::spawn(show_mix(mix.clone(), status.clone(), stop.child_token()));
-            Upstream::Mix(mix)
-        }
-        (None, None) => unreachable!("every route mode uses the VPN or jumpers"),
+        _ => unreachable!("a route mode uses either the VPN or jumpers"),
     };
 
     // Without fallback the first connection must succeed (no silent direct traffic).
@@ -317,7 +277,6 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
                 r.context(match cfg.route {
                     RouteMode::Vpn => "gagal terhubung ke server",
                     RouteMode::Jumper => "gagal memakai jumper",
-                    RouteMode::Mix => "VPN maupun jumper tidak bisa dipakai",
                 })?;
             }
         }
@@ -401,7 +360,6 @@ async fn supervise(
                     match cfg.route {
                         RouteMode::Vpn => "koneksi ke server terputus, menyambung ulang…",
                         RouteMode::Jumper => "semua jumper mati, menunggu ada yang aktif…",
-                        RouteMode::Mix => "VPN dan semua jumper tidak tersedia, menyambung ulang…",
                     }
                     .into(),
                 ));

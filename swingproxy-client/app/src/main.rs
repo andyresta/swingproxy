@@ -423,7 +423,7 @@ impl App {
 
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
-            self.switch_and_status(ui, p, phase, busy, status.on_backup());
+            self.switch_and_status(ui, p, phase, busy);
         });
         // Pin the info card to the bottom, using its height from the last frame.
         ui.add_space((ui.available_height() - self.card_h).max(12.0));
@@ -436,21 +436,19 @@ impl App {
         }
     }
 
-    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool, backup: bool) {
+    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool) {
         let server = match self.cfg.route {
             RouteMode::Jumper => "jumper".to_string(),
             _ => Endpoint::parse(&self.cfg.link).map(|e| e.host).unwrap_or_default(),
         };
         let connected_sub = match self.cfg.route {
             RouteMode::Jumper => "Internet Anda lewat jumper",
-            RouteMode::Mix if backup => "VPN tidak terjangkau, sementara lewat jumper",
-            _ => "Internet Anda lewat VPN pribadi",
+            RouteMode::Vpn => "Internet Anda lewat VPN pribadi",
         };
         // (switch on, spinner, attention colour, title, title colour, subtitle, subtitle colour)
         let (on, spin, attention, title, title_color, sub, sub_color) = match phase {
             Phase::Stopped => (false, false, None, "Tidak terhubung", p.text, "Internet Anda tidak lewat VPN".to_string(), p.weak),
             Phase::Connecting => (true, true, None, "Menghubungkan…", p.text, format!("ke {server}"), p.weak),
-            Phase::Connected if backup => (true, false, Some(p.warn), "Terhubung", p.accent, connected_sub.to_string(), p.warn),
             Phase::Connected => (true, false, None, "Terhubung", p.accent, connected_sub.to_string(), p.weak),
             Phase::Reconnecting(why) => (true, true, None, "Menyambung ulang…", p.text, why.clone(), p.weak),
             Phase::Direct(_) => (
@@ -515,17 +513,8 @@ impl App {
                 let server = Endpoint::parse(&self.cfg.link).map(|e| e.display()).unwrap_or_else(|_| "belum diatur".into());
                 row(ui, "Server", server);
             }
-            match self.cfg.route {
-                RouteMode::Vpn => {}
-                RouteMode::Jumper => row(ui, "Jalur", format!("Jumper · {}", jumpers())),
-                RouteMode::Mix if self.cfg.jumpers.is_empty() => row(ui, "Cadangan", "belum ada jumper".into()),
-                RouteMode::Mix => {
-                    row(ui, "Cadangan", format!("Jumper · {}", jumpers()));
-                    let n = status.remembered();
-                    if busy && n > 0 {
-                        row(ui, "Lewat jumper", format!("{n} alamat (gagal lewat VPN)"));
-                    }
-                }
+            if self.cfg.route == RouteMode::Jumper {
+                row(ui, "Jalur", format!("Jumper · {}", jumpers()));
             }
             let n = rule_count(&self.rules_text);
             let split = match (n, self.cfg.split_mode) {
@@ -541,7 +530,7 @@ impl App {
                 let c = &status.counters;
                 let (tx, rx) = (c.tx.load(Ordering::Relaxed), c.rx.load(Ordering::Relaxed));
                 self.rate.update(tx, rx);
-                if matches!(phase, Phase::Connected) && self.cfg.route.uses_vpn() && !status.on_backup() {
+                if matches!(phase, Phase::Connected) && self.cfg.route.uses_vpn() {
                     let shown = match status.ech.get() {
                         EchState::Hidden => "Tersembunyi (ECH)",
                         EchState::Retrying => "Terlihat (ECH dicoba lagi otomatis)",
@@ -770,12 +759,12 @@ impl eframe::App for App {
         }
 
         self.jumpers.sync_node(&self.cfg, &jumper_ui::JumperUi::cert_dir(&self.cfg_path));
-        let (phase, busy, backup) = {
+        let (phase, busy) = {
             let e = self.engine.lock().unwrap();
-            (e.status().phase(), e.is_busy(), e.status().on_backup())
+            (e.status().phase(), e.is_busy())
         };
         // This PC as a jumper: the other PCs go out the way this PC's own apps do.
-        let on_vpn = phase == Phase::Connected && self.cfg.route != RouteMode::Jumper && !backup;
+        let on_vpn = phase == Phase::Connected && self.cfg.route == RouteMode::Vpn;
         self.jumpers.sync_via(&self.cfg, on_vpn);
         if let Some(tray) = &mut self.tray {
             tray.update(&phase, busy);

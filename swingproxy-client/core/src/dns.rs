@@ -9,19 +9,16 @@
 //! * names that a split tunnel rule sends to the normal network: looked up
 //!   there (like a direct connection by name in fake IP mode).
 //!
-//! * names going through a jumper (Jumper mode, or Mix while the VPN is
-//!   down): the jumper is asked first ([`JUMPER_DNS`]); it looks the name up
-//!   on its own network, so names only that network knows (an office
-//!   intranet) work, as they do with fake IP.
-//! * Mix: a name the VPN's resolvers do not know (or cannot answer) is asked
-//!   of a jumper too; its addresses then go straight to that jumper.
+//! * names going through a jumper (Jumper mode): the jumper is asked first
+//!   ([`JUMPER_DNS`]); it looks the name up on its own network, so names only
+//!   that network knows (an office intranet) work, as they do with fake IP.
 //!
 //! Each answered address is remembered with its name ([`Names`]), so a
 //! connection that later arrives by IP still matches the split tunnel rules
 //! by domain and shows its name in the connection monitor.
 
 use crate::monitor::Route;
-use crate::router::{Router, Upstream};
+use crate::router::Router;
 use bytes::Bytes;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::{HashMap, VecDeque};
@@ -101,15 +98,6 @@ const JUMPER_DNS_UNKNOWN: u8 = 0;
 const JUMPER_DNS_YES: u8 = 1;
 const JUMPER_DNS_NO: u8 = 2;
 
-/// Which way a query goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    /// The way connections go: the VPN, or a jumper (Jumper mode, Mix while the VPN is down).
-    Up,
-    /// Mix: straight to a jumper, for a name the VPN's resolvers do not know.
-    Jumper,
-}
-
 /// A UDP session through the tunnel to the resolvers, shared by all queries.
 #[derive(Clone)]
 struct Link {
@@ -123,13 +111,9 @@ struct Link {
     stop: CancellationToken,
 }
 
-/// One answer and where it came from.
+/// One answer.
 struct Answer {
     resp: Vec<u8>,
-    /// From the jumper's own network ([`JUMPER_DNS`]).
-    from_jumper: bool,
-    /// The link went through a jumper.
-    via_jumper: bool,
 }
 
 impl Answer {
@@ -141,8 +125,8 @@ impl Answer {
 
 pub struct Resolver {
     names: Mutex<Names>,
-    /// By [`Way`].
-    links: [tokio::sync::Mutex<Option<Link>>; 2],
+    /// The shared UDP session through the tunnel (the VPN, or a jumper).
+    link: tokio::sync::Mutex<Option<Link>>,
     /// Queries waiting for an answer, by the ID sent upstream.
     pending: Arc<Mutex<HashMap<u16, oneshot::Sender<Bytes>>>>,
     next_id: AtomicU16,
@@ -161,7 +145,7 @@ impl Resolver {
         let seed = (std::process::id() as u16) ^ 0x5350;
         Resolver {
             names: Mutex::default(),
-            links: Default::default(),
+            link: Default::default(),
             pending: Arc::default(),
             next_id: AtomicU16::new(seed),
             upstream: UPSTREAM.to_vec(),
@@ -275,59 +259,21 @@ impl Resolver {
 
     /// Sends `q` through the tunnel to the resolvers; the answer has `q`'s ID.
     async fn forward(&self, q: &[u8], router: &Router) -> io::Result<Vec<u8>> {
-        let up = self.ask(q, router, Way::Up).await;
-        // Through a jumper already, or answered: nothing more to ask.
-        let settled = matches!(&up, Ok(a) if a.good() || a.via_jumper);
-        let mut resp = if settled {
-            let a = up?;
-            if a.good()
-                && a.from_jumper
-                && let Upstream::Mix(m) = &router.up
-            {
-                // Mix on the jumpers (VPN down): the jumper network's own addresses stay there.
-                let local: Vec<IpAddr> = answer_ips(&a.resp).unwrap_or_default().into_iter().filter(|ip| crate::jumper::is_private(*ip)).collect();
-                m.prefer_jumper(&local);
-            }
-            a.resp
-        } else {
-            // Mix: what the VPN's resolvers do not know may be a name of a jumper's network.
-            match self.ask_jumper(q, router).await {
-                Some(r) => r,
-                None => up?.resp,
-            }
-        };
+        let mut resp = self.ask(q, router).await?.resp;
         resp[..2].copy_from_slice(&q[..2]);
         Ok(resp)
     }
 
-    /// Mix: asks a jumper's network for a name the VPN could not answer. Its
-    /// addresses then go straight to the jumpers (the VPN cannot reach them).
-    async fn ask_jumper(&self, q: &[u8], router: &Router) -> Option<Vec<u8>> {
-        let Upstream::Mix(m) = &router.up else { return None };
-        if !m.pool.any_active() {
-            return None;
-        }
-        let a = self.ask(q, router, Way::Jumper).await.ok().filter(|a| a.good() && a.from_jumper)?;
-        let ips = answer_ips(&a.resp).unwrap_or_default();
-        if let Some(name) = Question::parse(q).map(|qu| qu.name) {
-            tracing::info!(%name, "nama hanya dikenal jaringan jumper: lewat jumper");
-        }
-        m.prefer_jumper(&ips);
-        Some(a.resp)
-    }
-
-    /// Asks the resolvers of one way in turn (a jumper's own network first,
-    /// when it goes through one), each with its own ID. The first good answer;
-    /// with none, the last answer that came.
-    async fn ask(&self, q: &[u8], router: &Router, way: Way) -> io::Result<Answer> {
-        let mut link = self.link(router, way).await?;
+    /// Asks the resolvers in turn (a jumper's own network first, when it goes
+    /// through one), each with its own ID. The first good answer; with none,
+    /// the last answer that came.
+    async fn ask(&self, q: &[u8], router: &Router) -> io::Result<Answer> {
+        let mut link = self.link(router).await?;
         let mut servers: Vec<(SocketAddr, Duration)> = Vec::new();
         if link.via_jumper && link.jumper_dns.load(Ordering::Relaxed) != JUMPER_DNS_NO {
             servers.push((JUMPER_DNS, JUMPER_TIMEOUT));
         }
-        if way == Way::Up {
-            servers.extend(self.upstream.iter().map(|s| (*s, TRY_TIMEOUT)));
-        }
+        servers.extend(self.upstream.iter().map(|s| (*s, TRY_TIMEOUT)));
         let mut ids = Vec::new();
         let mut waiting = FuturesUnordered::new();
         let mut found: Option<Answer> = None;
@@ -337,7 +283,7 @@ impl Resolver {
             ids.push(id);
             let mut msg = q.to_vec();
             msg[..2].copy_from_slice(&id.to_be_bytes());
-            if let Err(e) = self.send(&mut link, &msg, server, router, way).await {
+            if let Err(e) = self.send(&mut link, &msg, server, router).await {
                 failed = Some(e);
                 break;
             }
@@ -348,11 +294,10 @@ impl Resolver {
                 tokio::select! {
                     Some((from, r)) = waiting.next() => {
                         let Ok(resp) = r else { continue };
-                        let from_jumper = from == JUMPER_DNS;
-                        if from_jumper {
+                        if from == JUMPER_DNS {
                             link.jumper_dns.store(JUMPER_DNS_YES, Ordering::Relaxed);
                         }
-                        let a = Answer { resp: resp.to_vec(), from_jumper, via_jumper: link.via_jumper };
+                        let a = Answer { resp: resp.to_vec() };
                         let good = a.good();
                         found = Some(a);
                         if good {
@@ -399,38 +344,27 @@ impl Resolver {
         (id, rx)
     }
 
-    async fn send(&self, link: &mut Link, msg: &[u8], server: SocketAddr, router: &Router, way: Way) -> io::Result<()> {
+    async fn send(&self, link: &mut Link, msg: &[u8], server: SocketAddr, router: &Router) -> io::Result<()> {
         let to = Addr::Socket(server);
         if link.tx.send_to(&to, msg).is_ok() {
             return Ok(());
         }
         // The session died with its tunnel connection: one more try on a new one.
         link.alive.store(false, Ordering::Relaxed);
-        *link = self.link(router, way).await?;
+        *link = self.link(router).await?;
         link.tx.send_to(&to, msg)
     }
 
-    /// The shared UDP session of `way`, opened (again) when needed.
-    async fn link(&self, router: &Router, way: Way) -> io::Result<Link> {
-        let mut slot = self.links[way as usize].lock().await;
+    /// The shared UDP session, opened (again) when needed.
+    async fn link(&self, router: &Router) -> io::Result<Link> {
+        let mut slot = self.link.lock().await;
         if let Some(l) = slot.as_ref() {
-            // Mix: on a jumper while the VPN was down; back to the VPN once it is up.
-            let back_to_vpn = way == Way::Up && l.via_jumper && router.up.mix_vpn_up();
-            if l.alive.load(Ordering::Relaxed) && !back_to_vpn {
+            if l.alive.load(Ordering::Relaxed) {
                 return Ok(l.clone());
             }
             l.stop.cancel();
         }
-        let open = async {
-            match way {
-                Way::Up => router.open_udp().await,
-                Way::Jumper => match router.up.pool() {
-                    Some(p) => p.open_udp().await.map(|(s, i)| (s, Route::Jumper(i as u16))),
-                    None => Err(io::Error::new(io::ErrorKind::NotConnected, "tanpa jumper")),
-                },
-            }
-        };
-        let (mut sess, route) = tokio::time::timeout(OPEN_TIMEOUT, open)
+        let (mut sess, route) = tokio::time::timeout(OPEN_TIMEOUT, router.open_udp())
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "sesi DNS VPN tidak terbuka"))??;
         let link = Link {
