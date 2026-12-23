@@ -840,6 +840,7 @@ fn main() -> eframe::Result {
         .with_target(false)
         .with_writer(logs.clone())
         .init();
+    swingproxy_core::fdlimit::raise();
     // A second launch only brings the running SwingPRO back. Checked before
     // cleanup_stale(): those "stale" routes may be the running one's VPN. After a
     // relaunch as Administrator the old process may still be exiting.
