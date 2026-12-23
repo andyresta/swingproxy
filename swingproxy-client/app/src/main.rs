@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backend;
+mod compact;
 mod jumper_ui;
 mod logbuf;
 mod monitor_ui;
@@ -22,15 +23,34 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swingproxy_core::config::default_config_path;
+use swingproxy_core::config::{Appearance, Tint, UiStyle, default_config_path};
 use swingproxy_core::{ClientConfig, EchState, Endpoint, Engine, Mode, Phase, RouteMode, Rules, SplitMode};
 use theme::Pal;
 use tray::{Cmd, Tray};
 
+const IPV6_HELP: &str = "Mode VPN penuh. Mati: aplikasi diarahkan ke IPv4. Hidup: aplikasi boleh memakai IPv6. Keduanya lewat server, tidak bocor.";
+const DNS_LEAK_HELP: &str = "Mode VPN penuh (Windows): DNS hanya lewat VPN. Matikan kalau aplikasi kantor tidak bisa menemukan servernya.";
+const LINK_HELP: &str = "Alamat server + path rahasia. Kalau server memakai kunci: https://KUNCI@domain/path.";
+const RULES_HELP: &str = "domain.com = domain + semua subdomain · *.domain.com = subdomain saja · \
+    * dan ? = wildcard · IP, 192.168.*, atau CIDR 10.0.0.0/8 · # = komentar";
+
 #[derive(PartialEq)]
 enum Page {
     Home,
+    /// Own tab in the compact layout; part of the settings in the classic one.
+    Jumper,
     Settings,
+}
+
+/// How the main switch and the text next to it look, see `App::look`.
+struct Look {
+    on: bool,
+    spin: bool,
+    attention: Option<egui::Color32>,
+    title: &'static str,
+    title_color: egui::Color32,
+    sub: String,
+    sub_color: egui::Color32,
 }
 
 struct App {
@@ -42,6 +62,10 @@ struct App {
     cfg_path: PathBuf,
     logs: LogBuffer,
     page: Page,
+    /// Compact layout: the open settings topic (None = the menu).
+    topic: Option<compact::Topic>,
+    /// Compact layout, jumper tab: "Jadikan jumper" instead of the list.
+    lend: bool,
     show_link: bool,
     show_logs: bool,
     /// Message for the user (validation errors, save errors).
@@ -120,6 +144,14 @@ fn always_full_vpn(mut cfg: ClientConfig) -> ClientConfig {
     cfg
 }
 
+fn fake_ip_help(on: bool) -> &'static str {
+    if on {
+        "Mode VPN penuh: DNS langsung dijawab dengan alamat sementara 198.18.x.x, nama situs dicari oleh server saat tersambung. Paling cepat, tapi antivirus (mis. Kaspersky) bisa bingung."
+    } else {
+        "Mode VPN penuh: nama situs dicari lewat VPN (dari server) dan aplikasi mendapat alamat asli. Cocok dengan antivirus; tiap situs baru sedikit lebih lama."
+    }
+}
+
 fn rule_lines(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
@@ -148,6 +180,8 @@ impl App {
             cfg_path,
             logs,
             page: Page::Home,
+            topic: None,
+            lend: false,
             show_link: false,
             show_logs: false,
             notice: None,
@@ -178,12 +212,14 @@ impl App {
         self.cfg.link = self.cfg.link.trim().to_string();
         if (require_link && self.cfg.route.uses_vpn()) || !self.cfg.link.is_empty() {
             if let Err(e) = Endpoint::parse(&self.cfg.link) {
+                self.topic = Some(compact::Topic::Server);
                 self.notice = Some(format!("Link koneksi tidak valid: {e}"));
                 return false;
             }
         }
         self.cfg.split_rules = rule_lines(&self.rules_text);
         if let Err(errs) = Rules::parse(self.cfg.split_mode, &self.cfg.split_rules) {
+            self.topic = Some(compact::Topic::Split);
             self.notice = Some(format!("Aturan split tunnel tidak valid:\n{}", errs.join("\n")));
             return false;
         }
@@ -200,19 +236,43 @@ impl App {
             return Some("Tempel link koneksi dulu, lalu nyalakan lagi.");
         }
         if self.cfg.route.uses_jumpers() && self.cfg.jumpers.is_empty() {
-            return Some("Tambahkan jumper dulu (Pengaturan → Jumper), lalu nyalakan lagi.");
+            return Some("Tambahkan jumper dulu, lalu nyalakan lagi.");
         }
         None
     }
 
-    fn connect(&mut self) {
+    /// Everything needed to connect is there and saved; otherwise opens the
+    /// page where it is missing.
+    fn prepare(&mut self) -> bool {
         if let Some(why) = self.ready_to_connect() {
-            self.page = Page::Settings;
+            if self.cfg.route.uses_jumpers() {
+                self.page = Page::Jumper;
+                self.lend = false;
+            } else {
+                self.page = Page::Settings;
+                self.topic = Some(compact::Topic::Server);
+            }
             self.notice = Some(why.into());
-            return;
+            return false;
         }
         if !self.apply_settings(true) {
             self.page = Page::Settings;
+            return false;
+        }
+        true
+    }
+
+    /// Connect, asking for the administrator password first if it is needed.
+    fn connect_or_elevate(&mut self, ctx: &egui::Context) {
+        if !self.needs_admin() {
+            self.connect();
+        } else if self.prepare() {
+            self.relaunch_as_admin(ctx);
+        }
+    }
+
+    fn connect(&mut self) {
+        if !self.prepare() {
             return;
         }
         self.rate = RateMeter::default();
@@ -323,6 +383,16 @@ impl App {
         }
     }
 
+    /// The password dialog is open, or the helper it starts is not up yet.
+    fn elevation_pending(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.elevating.is_some() || self.await_helper.is_some();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.elevating.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
     fn needs_admin(&self) -> bool {
         self.cfg.mode == Mode::Tun && !swingproxy_core::privilege::is_elevated() && !self.service_ready()
     }
@@ -355,6 +425,9 @@ impl App {
         } else if self.needs_admin() {
             self.page = Page::Home;
             Self::show_window(ctx);
+            if theme::is_compact(ctx) && !self.elevation_pending() {
+                self.connect_or_elevate(ctx);
+            }
         } else {
             self.connect();
             if self.notice.is_some() {
@@ -375,10 +448,13 @@ impl App {
         }
     }
 
-    /// Save only this switch, so half-edited settings stay unsaved.
-    fn save_close_to_tray(&mut self) {
+    /// Save only the "Aplikasi" settings, so half-edited settings stay unsaved.
+    fn save_app_settings(&mut self) {
         let mut on_disk = ClientConfig::load(&self.cfg_path).unwrap_or_else(|_| self.cfg.clone());
         on_disk.close_to_tray = self.cfg.close_to_tray;
+        on_disk.ui_style = self.cfg.ui_style;
+        on_disk.appearance = self.cfg.appearance;
+        on_disk.tint = self.cfg.tint;
         if let Err(e) = on_disk.save(&self.cfg_path) {
             self.notice = Some(format!("Gagal menyimpan pengaturan: {e}"));
         }
@@ -386,15 +462,11 @@ impl App {
 
     fn admin_banner(&mut self, ui: &mut egui::Ui, p: &Pal) {
         widgets::banner(ui, p.warn, |ui| {
+            let hint = swingproxy_core::privilege::elevation_hint();
             ui.label(RichText::new("Mode VPN penuh butuh hak Administrator").strong().color(p.warn));
-            ui.label(RichText::new(swingproxy_core::privilege::elevation_hint()).small());
+            ui.label(RichText::new(hint).small());
             ui.add_space(4.0);
-            #[cfg(target_os = "macos")]
-            let waiting = self.elevating.is_some() || self.await_helper.is_some();
-            #[cfg(all(unix, not(target_os = "macos")))]
-            let waiting = self.elevating.is_some();
-            #[cfg(not(unix))]
-            let waiting = false;
+            let waiting = self.elevation_pending();
             let label = if waiting { "Menunggu password..." } else { "Jalankan sebagai Administrator" };
             if ui.add_enabled(!waiting, egui::Button::new(RichText::new(label).small())).clicked() {
                 let ctx = ui.ctx().clone();
@@ -436,7 +508,8 @@ impl App {
         }
     }
 
-    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool) {
+    /// The connection state in words and colours.
+    fn look(&self, p: &Pal, phase: &Phase) -> Look {
         let server = match self.cfg.route {
             RouteMode::Jumper => "jumper".to_string(),
             _ => Endpoint::parse(&self.cfg.link).map(|e| e.host).unwrap_or_default(),
@@ -445,7 +518,6 @@ impl App {
             RouteMode::Jumper => "Internet Anda lewat jumper",
             RouteMode::Vpn => "Internet Anda lewat VPN pribadi",
         };
-        // (switch on, spinner, attention colour, title, title colour, subtitle, subtitle colour)
         let (on, spin, attention, title, title_color, sub, sub_color) = match phase {
             Phase::Stopped => (false, false, None, "Tidak terhubung", p.text, "Internet Anda tidak lewat VPN".to_string(), p.weak),
             Phase::Connecting => (true, true, None, "Menghubungkan…", p.text, format!("ke {server}"), p.weak),
@@ -463,6 +535,11 @@ impl App {
             Phase::Stopping => (false, true, None, "Memutuskan…", p.text, String::new(), p.weak),
             Phase::Failed(e) => (false, false, None, "Gagal tersambung", p.err, e.clone(), p.err),
         };
+        Look { on, spin, attention, title, title_color, sub, sub_color }
+    }
+
+    fn switch_and_status(&mut self, ui: &mut egui::Ui, p: &Pal, phase: &Phase, busy: bool) {
+        let Look { on, spin, attention, title, title_color, sub, sub_color } = self.look(p, phase);
 
         let resp = widgets::big_toggle(ui, p, on, spin, attention);
         if resp.clicked() && !matches!(phase, Phase::Stopping) {
@@ -601,15 +678,11 @@ impl App {
 
                 widgets::section_title(ui, p, "Lanjutan");
                 widgets::card(ui, p, |ui| {
-                    widgets::switch_row(ui, p, &mut self.cfg.ipv6, "Lewatkan IPv6", "Mode VPN penuh. Mati: aplikasi diarahkan ke IPv4. Hidup: aplikasi boleh memakai IPv6. Keduanya lewat server, tidak bocor.");
+                    widgets::switch_row(ui, p, &mut self.cfg.ipv6, "Lewatkan IPv6", IPV6_HELP);
                     ui.add_space(8.0);
-                    widgets::switch_row(ui, p, &mut self.cfg.block_dns_leak, "Cegah kebocoran DNS", "Mode VPN penuh (Windows): DNS hanya lewat VPN. Matikan kalau aplikasi kantor tidak bisa menemukan servernya.");
+                    widgets::switch_row(ui, p, &mut self.cfg.block_dns_leak, "Cegah kebocoran DNS", DNS_LEAK_HELP);
                     ui.add_space(8.0);
-                    let fake_ip_desc = if self.cfg.fake_ip {
-                        "Mode VPN penuh: DNS langsung dijawab dengan alamat sementara 198.18.x.x, nama situs dicari oleh server saat tersambung. Paling cepat, tapi antivirus (mis. Kaspersky) bisa bingung."
-                    } else {
-                        "Mode VPN penuh: nama situs dicari lewat VPN (dari server) dan aplikasi mendapat alamat asli. Cocok dengan antivirus; tiap situs baru sedikit lebih lama."
-                    };
+                    let fake_ip_desc = fake_ip_help(self.cfg.fake_ip);
                     widgets::switch_row(ui, p, &mut self.cfg.fake_ip, "Fake IP (alamat sementara)", fake_ip_desc);
                 });
             });
@@ -628,8 +701,10 @@ impl App {
                     "Desktop ini tidak punya system tray, jadi menutup jendela akan keluar dari SwingPRO."
                 };
                 if widgets::switch_row(ui, p, &mut self.cfg.close_to_tray, "Tetap jalan di tray saat ditutup", desc) {
-                    self.save_close_to_tray();
+                    self.save_app_settings();
                 }
+                ui.add_space(8.0);
+                self.appearance_choice(ui, p);
             });
 
             widgets::section_title(ui, p, "Log");
@@ -637,17 +712,7 @@ impl App {
                 widgets::switch_row(ui, p, &mut self.show_logs, "Tampilkan log", "Untuk mencari tahu kalau ada masalah.");
                 if self.show_logs {
                     ui.add_space(4.0);
-                    if ui.button("Salin log").clicked() {
-                        ui.ctx().copy_text(self.logs.lines().join("\n"));
-                    }
-                    egui::Frame::new().fill(p.field).corner_radius(8).inner_margin(8).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::ScrollArea::both().max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
-                            for line in self.logs.lines() {
-                                ui.label(RichText::new(line).monospace().size(11.0));
-                            }
-                        });
-                    });
+                    self.log_view(ui, p, 180.0);
                 }
             });
 
@@ -656,6 +721,58 @@ impl App {
                 ui.label(RichText::new(format!("SwingPRO {}", env!("CARGO_PKG_VERSION"))).small().color(p.weak));
             });
             ui.add_space(6.0);
+        });
+    }
+
+    /// Layout and light / dark, applied at once.
+    fn appearance_choice(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let before = self.cfg.ui_style;
+        ui.label(RichText::new("Tema").strong());
+        let mut changed = widgets::segmented(ui, p, &mut self.cfg.ui_style, &[(UiStyle::Classic, "Klasik"), (UiStyle::Compact, "Ringkas")]);
+        ui.add_space(8.0);
+        ui.label(RichText::new("Warna").strong());
+        let colors = [
+            (Tint::Default, "Bawaan"),
+            (Tint::Mint, "Mint"),
+            (Tint::Sky, "Langit"),
+            (Tint::Lavender, "Lavender"),
+            (Tint::Rose, "Mawar"),
+            (Tint::Peach, "Persik"),
+        ]
+        .map(|(t, name)| (t, name, theme::swatch(ui.ctx(), t)));
+        changed |= widgets::swatches(ui, p, &mut self.cfg.tint, &colors);
+        ui.add_space(8.0);
+        ui.label(RichText::new("Mode").strong());
+        changed |= widgets::segmented(
+            ui,
+            p,
+            &mut self.cfg.appearance,
+            &[(Appearance::System, "Sistem"), (Appearance::Light, "Terang"), (Appearance::Dark, "Gelap")],
+        );
+        if !changed {
+            return;
+        }
+        theme::setup(ui.ctx(), &self.cfg);
+        if self.cfg.ui_style != before {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(theme::window_size(self.cfg.ui_style)));
+            // Stay where the choice is made.
+            self.page = Page::Settings;
+            self.topic = Some(compact::Topic::App);
+        }
+        self.save_app_settings();
+    }
+
+    fn log_view(&mut self, ui: &mut egui::Ui, p: &Pal, height: f32) {
+        if ui.button("Salin log").clicked() {
+            ui.ctx().copy_text(self.logs.lines().join("\n"));
+        }
+        egui::Frame::new().fill(p.field).corner_radius(8).inner_margin(8).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::both().max_height(height).stick_to_bottom(true).show(ui, |ui| {
+                for line in self.logs.lines() {
+                    ui.label(RichText::new(line).monospace().size(11.0));
+                }
+            });
         });
     }
 
@@ -675,7 +792,7 @@ impl App {
                     self.show_link = !self.show_link;
                 }
             });
-            ui.label(RichText::new("Alamat server + path rahasia. Kalau server memakai kunci: https://KUNCI@domain/path.").small().color(p.weak));
+            ui.label(RichText::new(LINK_HELP).small().color(p.weak));
 
             ui.add_space(12.0);
             jumper_ui::JumperUi::route_choice(ui, p, &mut self.cfg);
@@ -719,8 +836,7 @@ impl App {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "domain.com = domain + semua subdomain · *.domain.com = subdomain saja · \
-                         * dan ? = wildcard · IP, 192.168.*, atau CIDR 10.0.0.0/8 · # = komentar",
+                        RULES_HELP,
                     )
                     .small()
                     .color(p.weak),
@@ -783,13 +899,17 @@ impl eframe::App for App {
         let phase = status.phase();
         let p = theme::current(ui.ctx());
 
-        egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            match self.page {
-                Page::Home => self.home(ui, &p, &status, &phase, busy),
-                Page::Settings => self.settings(ui, &p, busy),
-            }
-        });
+        if theme::is_compact(ui.ctx()) {
+            self.compact(ui, &p, &status, &phase, busy);
+        } else {
+            egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                match self.page {
+                    Page::Home => self.home(ui, &p, &status, &phase, busy),
+                    Page::Jumper | Page::Settings => self.settings(ui, &p, busy),
+                }
+            });
+        }
         // "Cek status" goes through our own local proxy, while connected.
         // (A proxy open to the network, 0.0.0.0, is still reached on this machine.)
         let proxy = busy.then(|| self.cfg.listen.parse::<std::net::SocketAddr>().ok()).flatten().map(|mut a| {
@@ -870,7 +990,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SwingPRO")
-            .with_inner_size([360.0, 600.0])
+            .with_inner_size(theme::window_size(cfg.ui_style))
             .with_resizable(false)
             .with_maximize_button(false)
             .with_icon(icon()),
@@ -882,7 +1002,7 @@ fn main() -> eframe::Result {
         "SwingPRO",
         options,
         Box::new(move |cc| {
-            theme::setup(&cc.egui_ctx);
+            theme::setup(&cc.egui_ctx, &cfg);
             #[cfg(any(windows, target_os = "macos"))]
             {
                 let (logs, ctx) = (logs.clone(), cc.egui_ctx.clone());

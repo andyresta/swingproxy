@@ -30,6 +30,25 @@ type Searched = Result<Vec<Found>, String>;
 /// Answer of pairing with a Jumper Cloud still to come.
 type Pairing = Arc<Mutex<Option<Result<JumperEntry, String>>>>;
 
+/// Which PCs can use this one.
+fn mode_help(cloud: bool) -> &'static str {
+    if cloud {
+        "Local + Cloud: PC di jaringan yang sama, dan PC yang sudah dipasangkan dengan kode dari mana saja lewat internet \
+         (melalui server VPN yang sama, terenkripsi antar-PC). Tidak perlu membuka port di router."
+    } else {
+        "Hanya PC di jaringan yang sama (192.168.x, 10.x, Tailscale)."
+    }
+}
+
+fn add_help(cloud: bool) -> &'static str {
+    if cloud {
+        "Di PC jumper: Jadikan jumper → Mode Cloud → Tambah perangkat, lalu masukkan kodenya di sini. \
+         Kedua PC harus memakai link server VPN yang sama; koneksinya terenkripsi antar-PC."
+    } else {
+        "IP atau nama komputer saja (port otomatis). Pakai https:// agar koneksi ke jumper terenkripsi."
+    }
+}
+
 /// Result of a check made by the settings page.
 #[derive(Clone)]
 enum Seen {
@@ -163,7 +182,10 @@ impl JumperUi {
     /// subnets can use it after reconnecting.
     pub fn node_section(&mut self, ui: &mut Ui, p: &Pal, cfg: &mut ClientConfig, reconnect: bool) -> bool {
         let mut changed = false;
-        widgets::section_title(ui, p, "Jadikan jumper");
+        // The compact layout has a tab for each of the two sections.
+        if !crate::theme::is_compact(ui.ctx()) {
+            widgets::section_title(ui, p, "Jadikan jumper");
+        }
         widgets::card(ui, p, |ui| {
             changed |= widgets::switch_row(
                 ui,
@@ -187,11 +209,7 @@ impl JumperUi {
                     c => format!("{c} PC sedang memakai · {} diteruskan", human_bytes(v.bytes)),
                 };
                 ui.label(RichText::new(used).small().color(p.weak));
-                ui.label(
-                    RichText::new(format!("Port {PORT}. Untuk https:// sidik jari sertifikat: {}…", &v.fingerprint[..16]))
-                        .small()
-                        .color(p.weak),
-                );
+                widgets::classic_note(ui, p, &format!("Port {PORT}. Untuk https:// sidik jari sertifikat: {}…", &v.fingerprint[..16]));
             }
             if reconnect {
                 ui.add(
@@ -204,14 +222,9 @@ impl JumperUi {
                 );
             }
             ui.add_space(10.0);
-            ui.label(RichText::new("Mode").strong());
+            widgets::title_help(ui, p, "Mode", mode_help(cfg.jumper_node_cloud));
             changed |= widgets::segmented(ui, p, &mut cfg.jumper_node_cloud, &[(false, "Local"), (true, "Cloud")]);
-            let desc = if cfg.jumper_node_cloud {
-                "Local + Cloud: PC di jaringan yang sama, dan PC yang sudah dipasangkan dengan kode dari mana saja lewat internet                  (melalui server VPN yang sama, terenkripsi antar-PC). Tidak perlu membuka port di router."
-            } else {
-                "Hanya PC di jaringan yang sama (192.168.x, 10.x, Tailscale)."
-            };
-            ui.add(egui::Label::new(RichText::new(desc).small().color(p.weak)).wrap());
+            widgets::classic_note(ui, p, mode_help(cfg.jumper_node_cloud));
             if cfg.jumper_node_cloud
                 && let Some(n) = &self.node
             {
@@ -311,7 +324,9 @@ impl JumperUi {
         if live.is_none() {
             self.check_round(ui.ctx(), &cfg.jumpers);
         }
-        widgets::section_title(ui, p, "Jumper");
+        if !crate::theme::is_compact(ui.ctx()) {
+            widgets::section_title(ui, p, "Jumper");
+        }
         widgets::card(ui, p, |ui| {
             if !cfg.route.uses_jumpers() {
                 ui.add(
@@ -320,7 +335,7 @@ impl JumperUi {
                 ui.add_space(6.0);
             }
             // Add.
-            ui.label(RichText::new("Tambah jumper").strong());
+            widgets::title_help(ui, p, "Tambah jumper", add_help(self.add_cloud));
             let before = self.add_cloud;
             widgets::segmented(ui, p, &mut self.add_cloud, &[(false, "Local"), (true, "Cloud")]);
             if self.add_cloud != before {
@@ -380,12 +395,7 @@ impl JumperUi {
                     }
                 }
             });
-            let help = if cloud {
-                "Di PC jumper: Jadikan jumper → Mode Cloud → Tambah perangkat, lalu masukkan kodenya di sini.                  Kedua PC harus memakai link server VPN yang sama; koneksinya terenkripsi antar-PC."
-            } else {
-                "IP atau nama komputer saja (port otomatis). Pakai https:// agar koneksi ke jumper terenkripsi."
-            };
-            ui.add(egui::Label::new(RichText::new(help).small().color(p.weak)).wrap());
+            widgets::classic_note(ui, p, add_help(cloud));
             if let Some((ok, m)) = &self.add_msg {
                 ui.add(egui::Label::new(RichText::new(m).small().color(if *ok { p.accent } else { p.err })).wrap());
             }
