@@ -158,6 +158,9 @@ fn main() -> Result<()> {
             };
             admin::set_password(&path, &pw)?;
             println!("Admin password saved ({}).\n", path.display());
+            if std::env::var("SWINGPROXY_ADMIN_PASSWORD").is_ok_and(|v| !v.trim().is_empty()) {
+                println!("Note: SWINGPROXY_ADMIN_PASSWORD is set and wins over this file: change it there instead.\n");
+            }
             println!("To open the portal: in your browser set the cookie {}={} for your domain,", admin::GATE_COOKIE, admin::GATE_VALUE);
             match cfg.client_link(None) {
                 Some(url) => println!("then open {url} and type the password in the field under the 404 page."),

@@ -139,9 +139,13 @@ pub async fn run(cfg: Config, config_path: &Path) -> Result<()> {
         );
     }
     let approvals = Approvals::load(persistent.then_some(state_path.clone()), cfg.require_approval);
-    let admin = Admin::new(cfg.admin_path(config_path));
-    if !admin.has_password() {
-        tracing::warn!("no admin password yet: set one with `swingproxy-server admin password` to open the portal");
+    let env_pw = std::env::var("SWINGPROXY_ADMIN_PASSWORD").ok();
+    let admin = Admin::new(cfg.admin_path(config_path)).with_env_hash(admin::hash_from_env(env_pw.as_deref())?);
+    drop(env_pw);
+    if admin.password_from_env() {
+        tracing::info!("admin password from SWINGPROXY_ADMIN_PASSWORD (wins over the admin file)");
+    } else if !admin.has_password() {
+        tracing::warn!("no admin password yet: set SWINGPROXY_ADMIN_PASSWORD or run `swingproxy-server admin password` to open the portal");
     }
     if cfg.require_approval {
         tracing::info!(state = %state_path.display(), "new computers wait for approval in the admin portal");

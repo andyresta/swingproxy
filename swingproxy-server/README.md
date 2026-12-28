@@ -58,9 +58,9 @@ SHA-256 dan versinya, lalu membungkusnya dalam image `debian:bookworm-slim` (lih
    bisa dicetak lagi kapan saja: `sudo docker exec swingpro-server swingproxy-server nginx`.
    Kalau nginx di depan memakai Cloudflare proxy, header `CF-Connecting-IP` dipakai untuk IP asli.
 4. Salin **LINK KONEKSI** yang tampil di akhir, lalu tempel di aplikasi SwingPRO (ikon roda gigi).
-5. Set password portal admin (lihat "Portal admin" di bawah):
-   ```bash
-   sudo docker exec -it swingpro-server swingproxy-server admin password
+5. Password portal admin diisi di `.env` (lihat "Portal admin" di bawah):
+   ```
+   SWINGPROXY_ADMIN_PASSWORD='password-panjang-anda'
    ```
 
 `setup.sh` hanya perlu sekali. Isinya:
@@ -125,7 +125,18 @@ mencoba lagi sendiri tiap 5 detik. Setelah diizinkan, komputer itu tersambung ta
 Portalnya ada di **path rahasia server itu sendiri**, misalnya `https://vpn.domainanda.com/jalur-rahasia-saya`.
 Bagi orang lain, alamat itu tetap halaman `404 Not Found` nginx biasa.
 
-1. Set password admin sekali (minimal 10 karakter; disimpan sebagai hash Argon2 di `admin.toml`):
+1. Isi password admin di `.env` (minimal 10 karakter), lalu `sudo docker compose up -d`:
+   ```
+   SWINGPROXY_ADMIN_PASSWORD='password-panjang-anda'
+   ```
+   - Pakai **kutip satu** supaya `$`, `#` dan spasi terbaca apa adanya.
+   - Server mengubahnya jadi hash Argon2 di memori saat start. Password ini mengalahkan `admin.toml`.
+   - Supaya password aslinya tidak tersimpan di `.env`, isi dengan hash Argon2 (diawali `$argon2`),
+     tetap dalam kutip satu.
+   - Ganti password: ubah `.env`, lalu `sudo docker compose up -d`. Sesi login lama tetap berlaku
+     sampai habis (12 jam) atau container di-restart.
+
+   Cara lama juga masih bisa (hash disimpan di `admin.toml`, dipakai kalau `.env` kosong):
    ```bash
    sudo docker exec -it swingpro-server swingproxy-server admin password
    ```

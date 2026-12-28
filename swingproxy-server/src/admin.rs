@@ -6,7 +6,9 @@
 //! approval, open tunnels with their traffic, all computers, and the keys.
 //!
 //! The cookie only hides the field; the password is the real lock. It is
-//! stored as an Argon2id hash (`swingproxy-server admin password`), wrong
+//! stored as an Argon2id hash (`swingproxy-server admin password`), or given
+//! in `SWINGPROXY_ADMIN_PASSWORD` (plain text, or an `$argon2...` hash), which
+//! wins over the file and is hashed in memory at start. Wrong
 //! guesses are rate limited per address and in total, and a session is a
 //! random token in an HttpOnly, Secure, SameSite=Strict cookie. Every change
 //! also needs the session's CSRF token.
@@ -87,11 +89,32 @@ fn load_hash(path: &Path) -> Option<String> {
 
 fn check_password(path: &Path, pw: &str) -> bool {
     let Some(stored) = load_hash(path) else { return false };
-    let Ok(parsed) = PasswordHash::new(&stored) else {
-        tracing::warn!("{} holds an invalid hash: set it again with `admin password`", path.display());
+    verify(&stored, pw, &path.display().to_string())
+}
+
+fn verify(stored: &str, pw: &str, source: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        tracing::warn!("{source} holds an invalid hash: set it again");
         return false;
     };
     argon().verify_password(pw.as_bytes(), &parsed).is_ok()
+}
+
+/// The password from `SWINGPROXY_ADMIN_PASSWORD`, as a hash: an `$argon2...`
+/// value is used as it is, anything else is hashed now (min. MIN_PASSWORD
+/// characters). Empty means none.
+pub fn hash_from_env(value: Option<&str>) -> Result<Option<String>> {
+    let Some(v) = value.map(|v| v.trim_end_matches(['\r', '\n'])).filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    if v.starts_with("$argon2") {
+        let parsed = PasswordHash::new(v).map_err(|e| anyhow::anyhow!("SWINGPROXY_ADMIN_PASSWORD is not a valid Argon2 hash: {e}"))?;
+        if parsed.hash.is_none() || parsed.salt.is_none() {
+            bail!("SWINGPROXY_ADMIN_PASSWORD is not a complete Argon2 hash (no salt or hash)");
+        }
+        return Ok(Some(v.to_string()));
+    }
+    hash_password(v).map(Some).context("SWINGPROXY_ADMIN_PASSWORD")
 }
 
 // ------------------------------------------------------------------ http
@@ -200,6 +223,8 @@ struct Fails {
 
 pub struct Admin {
     file: PathBuf,
+    /// From SWINGPROXY_ADMIN_PASSWORD: wins over the file.
+    env_hash: Option<String>,
     sessions: Mutex<HashMap<String, Session>>,
     fails: Mutex<Fails>,
 }
@@ -264,11 +289,28 @@ fn url_decode(s: &str) -> String {
 
 impl Admin {
     pub fn new(file: PathBuf) -> Admin {
-        Admin { file, sessions: Default::default(), fails: Default::default() }
+        Admin { file, env_hash: None, sessions: Default::default(), fails: Default::default() }
+    }
+
+    /// Uses this hash (from SWINGPROXY_ADMIN_PASSWORD) instead of the file.
+    pub fn with_env_hash(mut self, hash: Option<String>) -> Admin {
+        self.env_hash = hash;
+        self
+    }
+
+    pub fn password_from_env(&self) -> bool {
+        self.env_hash.is_some()
     }
 
     pub fn has_password(&self) -> bool {
-        has_password(&self.file)
+        self.env_hash.is_some() || has_password(&self.file)
+    }
+
+    fn check(&self, pw: &str) -> bool {
+        match &self.env_hash {
+            Some(h) => verify(h, pw, "SWINGPROXY_ADMIN_PASSWORD"),
+            None => check_password(&self.file, pw),
+        }
     }
 
     /// Drops expired sessions and old failures.
@@ -335,9 +377,9 @@ impl Admin {
         }
         let pw = form_value(&req.body, "password").unwrap_or_default();
         if !self.has_password() {
-            return self.login_page("belum ada password admin: swingproxy-server admin password");
+            return self.login_page("belum ada password admin: isi SWINGPROXY_ADMIN_PASSWORD di .env, atau swingproxy-server admin password");
         }
-        if pw.is_empty() || !check_password(&self.file, &pw) {
+        if pw.is_empty() || !self.check(&pw) {
             self.failed(&req.ip);
             tracing::warn!(client = %req.ip, "admin login: wrong password");
             return self.login_page("salah");
@@ -450,6 +492,28 @@ mod tests {
         set_password(&f, "kata-sandi-panjang").unwrap();
         assert!(check_password(&f, "kata-sandi-panjang"));
         assert!(!check_password(&f, "kata-sandi-salah!!"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn password_from_env() {
+        assert_eq!(hash_from_env(None).unwrap(), None);
+        assert_eq!(hash_from_env(Some("  ")).unwrap(), None);
+        assert!(hash_from_env(Some("pendek")).is_err(), "too short");
+        let h = hash_from_env(Some("kata-sandi-env-123\r\n")).unwrap().unwrap();
+        assert!(h.starts_with("$argon2"));
+        assert_eq!(hash_from_env(Some(&h)).unwrap().as_deref(), Some(h.as_str()), "a hash is used as it is");
+        assert!(hash_from_env(Some("$argon2id$rusak")).is_err());
+        // the env password wins over the file
+        let dir = std::env::temp_dir().join(format!("swp-admin-env-{}", crate::config::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("admin.toml");
+        set_password(&f, "kata-sandi-file-1").unwrap();
+        let a = Admin::new(f.clone()).with_env_hash(Some(h));
+        assert!(a.has_password() && a.password_from_env());
+        assert!(a.check("kata-sandi-env-123"));
+        assert!(!a.check("kata-sandi-file-1"));
+        assert!(Admin::new(f).check("kata-sandi-file-1"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
