@@ -1,4 +1,4 @@
-# Shared by install.sh (systemd) and setup.sh (Docker). Source it after
+# nginx + first-link helpers for setup.sh. Source it after
 # defining DOMAIN and a function `sp` that runs `swingproxy-server <args>`.
 # Must run as root, from the swingproxy-server folder.
 

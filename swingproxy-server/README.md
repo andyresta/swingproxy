@@ -4,22 +4,46 @@ Server SwingProxy untuk VPS Linux (Ubuntu/Debian). Normalnya server berjalan **d
 sudah ada** di port 443. nginx tetap melayani situs-situs Anda seperti biasa; hanya satu path rahasia
 yang diteruskan ke server ini.
 
-## Cara termudah: git clone + Docker
+## Pasang (git clone + Docker)
 
-VPS tidak meng-compile apa pun. `docker compose up -d --build` di folder ini hanya **mengunduh binary
+Syarat: VPS Linux dengan **Docker dan Docker Compose** (`docker compose`) sudah terpasang, nginx di
+port 443, dan git. VPS tidak meng-compile apa pun: `docker compose build` hanya **mengunduh binary
 rilis GitHub Actions** (`server-v<versi>`, versi = `version` di `Cargo.toml` checkout ini), mengecek
-checksum SHA-256-nya, lalu membungkusnya dalam image `debian:bookworm-slim` (lihat `Dockerfile`).
+checksum SHA-256 dan versinya, lalu membungkusnya dalam image `debian:bookworm-slim` (lihat `Dockerfile`).
 
-Pertama kali (nginx, HTTPS, config dan link pertama diatur sekalian):
+1. Di pengaturan DNS domain Anda, buat **A record** `vpn` yang mengarah ke IP VPS.
+   Kalau DNS-nya di Cloudflare, pilih **DNS only** (awan abu-abu).
+2. Di VPS:
+   ```bash
+   git clone https://github.com/andyresta/swingproxy.git
+   cd swingproxy/swingproxy-server
+   sudo bash deploy/setup.sh vpn.domainanda.com
+   ```
+3. Di akhir proses muncul **LINK KONEKSI**. Salin, lalu tempel di aplikasi SwingPRO (ikon roda gigi).
+4. Set password portal admin (lihat "Portal admin" di bawah):
+   ```bash
+   sudo docker exec -it swingproxy swingproxy-server admin password
+   ```
 
-```bash
-git clone https://github.com/andyresta/swingproxy.git
-cd swingproxy/swingproxy-server
-sudo bash deploy/setup.sh vpn.domainanda.com
-sudo docker exec -it swingproxy swingproxy-server admin password
-```
+`setup.sh` hanya perlu sekali. Isinya:
+- membuat image `swingproxy-server:local` (`docker compose build`, binary rilis CI);
+- membuat `server.toml` kalau belum ada;
+- menjalankan container `swingproxy` lewat `docker-compose.yml`:
+  - restart otomatis, termasuk setelah VPS reboot;
+  - `network_mode: host`, mendengarkan di `127.0.0.1:9443`, jadi tidak terbuka langsung ke internet;
+  - user non-root, filesystem read-only, tanpa capability Linux;
+  - config, kunci perangkat, password admin dan izin komputer disimpan di volume `swingproxy-data`;
+- membuat sertifikat HTTPS Let's Encrypt untuk domain lewat certbot kalau belum ada (certbot mungkin
+  menanyakan email Anda);
+- menambahkan `include snippets/swingproxy.conf;` ke server block 443 domain itu di nginx. File
+  aslinya dicadangkan dulu di `/var/backups/swingproxy/`, dan perubahan dibatalkan otomatis kalau
+  `nginx -t` gagal. Situs lain di nginx tidak diubah;
+- membuat link untuk perangkat pertama.
 
-Update, setiap ada rilis server baru:
+Kalau di VPS masih ada versi lama yang dipasang sebagai service systemd, `setup.sh` menghentikan dan
+menghapus service itu dulu. Datanya di `/etc/swingproxy` dibiarkan sebagai cadangan.
+
+## Update
 
 ```bash
 cd swingproxy/swingproxy-server
@@ -27,143 +51,35 @@ git pull
 sudo docker compose up -d --build
 ```
 
-Kalau `git pull` membawa versi yang rilisnya belum selesai dibangun CI, build berhenti dengan pesan
-"Rilis server-vX belum ada" dan container lama tetap jalan. Tunggu rilisnya, lalu jalankan lagi.
-Memakai versi tertentu: tulis `SWINGPROXY_VERSION=0.2.0` di `.env`, lalu `sudo docker compose up -d --build`.
+Kalau versinya belum berubah, build memakai cache dan selesai dalam hitungan detik. Kalau `git pull`
+membawa versi yang rilisnya belum selesai dibangun CI, build berhenti dengan pesan "Rilis server-vX
+belum ada" dan container lama tetap jalan. Tunggu rilisnya, lalu jalankan lagi.
 
-Data (config, kunci, password admin, izin komputer) ada di volume `swingproxy-data`, jadi aman saat
-container dibuat ulang. File `.env` (path rahasia) tidak masuk git.
+Memakai versi tertentu (misalnya turun versi): tulis `SWINGPROXY_VERSION=0.2.0` di `.env`, lalu
+`sudo docker compose up -d --build`. Hapus baris itu untuk kembali mengikuti `Cargo.toml`.
 
-## Binary siap pakai: folder build/
+Data di volume `swingproxy-data` aman saat container dibuat ulang. File `.env` (path rahasia) tidak
+masuk git, jadi `git pull` tidak menyentuhnya.
 
-Tanpa git di VPS. Binary `swingproxy-server` (Linux statis) dibuat sekali oleh GitHub
-Actions (atau di PC Linux), lalu disusun menjadi dua folder siap kirim:
+## Rilis server (CI)
 
-```
-build/docker/    binary + Dockerfile + docker-compose.yml + deploy/setup.sh ...   (pakai Docker)
-build/service/   binary + deploy/install.sh + unit systemd ...                     (tanpa Docker)
-```
-
-Cara mendapatkannya, pilih salah satu:
-- **Unduh dari GitHub Releases** (rilis `server-v*`): `swingproxy-server-docker-<arch>.tar.gz` atau
-  `swingproxy-server-service-<arch>.tar.gz` (`<arch>` = `x86_64` untuk VPS biasa, `aarch64` untuk ARM).
-- **Buat sendiri** dari repo ini (Linux/WSL), hasilnya di `swingproxy-server/build/`:
-  ```bash
-  bash deploy/package.sh --release          # binary dari rilis GitHub terbaru (checksum dicek)
-  bash deploy/package.sh                    # binary hasil cargo build --release di mesin ini
-  bash deploy/package.sh --bin path/binary  # binary tertentu
-  ```
-
-Folder `build/` tidak masuk git.
-
-## Pasang dengan Docker
-
-1. Di pengaturan DNS domain Anda, buat **A record** `vpn` yang mengarah ke IP VPS.
-   Kalau DNS-nya di Cloudflare, pilih **DNS only** (awan abu-abu).
-2. Kirim folder `build/docker` ke VPS, misalnya dari PowerShell di Windows:
-   ```powershell
-   scp -r D:\swingproxy\swingproxy-server\build\docker user@IP-VPS:~/swingproxy-server
-   ```
-   (atau di VPS: unduh `swingproxy-server-docker-x86_64.tar.gz` dari Releases, lalu `tar xzf`.)
-3. Masuk ke VPS (`ssh user@IP-VPS`), lalu jalankan di folder itu:
-   ```bash
-   cd ~/swingproxy-server
-   sudo bash deploy/setup.sh vpn.domainanda.com
-   ```
-4. Di akhir proses akan muncul **LINK KONEKSI**. Salin link itu, lalu tempel di aplikasi SwingPRO
-   (ikon roda gigi).
-5. Set password portal admin (lihat "Portal admin" di bawah):
-   ```bash
-   sudo docker exec -it swingproxy swingproxy-server admin password
-   ```
-
-`setup.sh` mengerjakan semuanya:
-- memasang Docker kalau belum ada. Rust tidak dipasang di VPS;
-- membuat image dari binary `swingproxy-server` di folder itu (`Dockerfile`: `debian:bookworm-slim`
-  + satu binary, user non-root). Hanya menyalin file, selesai dalam hitungan detik;
-- menjalankan container `swingproxy` lewat `docker-compose.yml`:
-  - restart otomatis, termasuk setelah VPS reboot;
-  - `network_mode: host`, mendengarkan di `127.0.0.1:9443`, jadi tidak terbuka langsung ke internet;
-  - filesystem read-only, tanpa capability Linux;
-  - config, daftar perangkat, password admin dan izin komputer disimpan di volume `swingproxy-data`;
-- membuat sertifikat HTTPS Let's Encrypt untuk domain lewat certbot kalau belum ada (certbot mungkin
-  menanyakan email Anda);
-- menambahkan `include snippets/swingproxy.conf;` ke server block 443 domain itu di nginx. File
-  aslinya dicadangkan dulu di `/var/backups/swingproxy/`, dan perubahan dibatalkan otomatis kalau
-  `nginx -t` gagal. Situs lain di nginx tidak diubah;
-- membuat link untuk perangkat pertama, dan memasang perintah `swingproxy-update`.
-
-Kalau dulu server dipasang sebagai service systemd, setup.sh menghapus service itu dulu.
-
-## Pasang sebagai service systemd (tanpa Docker)
-
-Kirim folder `build/service` ke VPS (atau unduh `swingproxy-server-service-<arch>.tar.gz`), lalu di
-folder itu:
-
-```bash
-sudo bash deploy/install.sh vpn.domainanda.com
-sudo swingproxy-server admin password
-```
-
-Binary dipasang ke `/usr/local/bin/swingproxy-server`. Selebihnya sama: nginx, HTTPS, dan link pertama.
-Config ada di `/etc/swingproxy`, state server (izin komputer, total trafik) di `/var/lib/swingproxy`.
-
-Mode Docker dan systemd menyimpan data di tempat berbeda: volume `swingproxy-data` untuk Docker, dan
-`/etc/swingproxy` + `/var/lib/swingproxy` untuk systemd. Kalau pindah mode, perangkat harus didaftarkan
-ulang, kecuali isi foldernya dipindahkan sendiri.
-
-## Rilis dari GitHub dan update
-
-GitHub Actions (`.github/workflows/server.yml`) berjalan untuk setiap tag `server-vX.Y.Z`. Workflow ini:
+GitHub Actions (`.github/workflows/server.yml`) berjalan untuk setiap tag `server-vX.Y.Z`:
 1. menjalankan test;
-2. membangun binary Linux statis (x86_64 dan aarch64);
-3. menyusun folder `build/docker` dan `build/service` dari binary itu (`deploy/package.sh`);
-4. membuat image Docker dari `build/docker`, lalu mendorongnya ke
-   `ghcr.io/andyresta/swingproxy-server:X.Y.Z` dan `:latest` (dipakai `swingproxy-update`);
-5. membuat GitHub Release berisi `swingproxy-server-docker-<arch>.tar.gz`,
-   `swingproxy-server-service-<arch>.tar.gz`, `swingproxy-server-<arch>-linux.tar.gz` (untuk
-   `swingproxy-update`) dan checksum SHA-256.
+2. membangun binary Linux statis (musl) untuk x86_64 dan aarch64;
+3. membuat GitHub Release berisi `swingproxy-server-<arch>-linux.tar.gz` dan checksum SHA-256-nya;
+4. menguji `docker compose build` dari checkout terhadap rilis itu.
 
-Tag klien (`v0.2.9` dan seterusnya) tidak memicu build server, dan sebaliknya. PR yang mengubah
-server juga di-build dan diuji, tanpa membuat rilis.
-
-Update, untuk mode Docker maupun systemd:
-
-```bash
-sudo swingproxy-update            # pasang rilis server terbaru
-swingproxy-update --check         # hanya cek versi terpasang vs rilis terbaru
-sudo swingproxy-update 0.1.1      # pasang versi tertentu (juga untuk turun versi)
-```
-
-Server yang dipasang sebelum ada perintah ini, pasang `swingproxy-update` sekali dengan:
-
-```bash
-curl -fsSL -o /tmp/swingproxy-update https://raw.githubusercontent.com/andyresta/swingproxy/main/swingproxy-server/deploy/update.sh
-sudo bash /tmp/swingproxy-update --force
-```
-
-`swingproxy-update` mengenali modenya sendiri.
-- **systemd:** mengunduh paket rilis dan mencocokkan checksum. Lalu memastikan binary bisa jalan dan
-  versinya benar, mengganti `/usr/local/bin/swingproxy-server`, dan me-restart service. Kalau
-  service gagal jalan atau langsung crash, binary lama dipasang lagi. Unit systemd tidak disentuh,
-  jadi setelan di sana (misalnya `SWINGPROXY_PATH`) tetap aman. Kalau unit di rilis baru berbeda,
-  perbedaannya hanya ditampilkan. Unit lama tanpa `StateDirectory` (sebelum 0.2.0) diberi drop-in
-  kecil `swingproxy-server.service.d/50-swingproxy-state.conf` untuk folder `/var/lib/swingproxy`.
-- **Docker:** menulis `SWINGPROXY_VERSION=X.Y.Z` di `.env`, lalu `docker compose pull` (image
-  rilis berisi binary yang sama) dan `up -d`. Image yang sedang jalan diberi tag `:previous` dulu. Kalau container gagal jalan,
-  `SWINGPROXY_VERSION=previous` dipakai dan versi lama jalan lagi. Volume data tidak disentuh.
-
-Package `ghcr.io/andyresta/swingproxy-server` harus **publik** supaya VPS bisa `docker pull` tanpa
-login. Package baru di GitHub defaultnya privat. Sesudah rilis pertama, buka GitHub, lalu Profile,
-Packages, swingproxy-server, Package settings, Change visibility, dan pilih Public (cukup sekali).
+PR yang mengubah server juga di-build dan diuji, tanpa membuat rilis. Tag klien (`v*`) tidak memicu
+build server, dan sebaliknya.
 
 Membuat rilis server (di PC developer):
 1. naikkan `version` di `swingproxy-server/Cargo.toml`, lalu jalankan `cargo metadata` supaya
    `Cargo.lock` ikut;
 2. commit dan merge ke `main`;
-3. `git tag server-v0.2.0 && git push origin server-v0.2.0`.
+3. `git tag server-vX.Y.Z && git push origin server-vX.Y.Z`.
 
-CI menolak tag yang tidak sama dengan `version` di Cargo.toml.
+CI menolak tag yang tidak sama dengan `version` di Cargo.toml. Setelah rilisnya selesai, VPS cukup
+`git pull && sudo docker compose up -d --build`.
 
 ## Portal admin: izin perangkat (sejak 0.2.0)
 
@@ -176,8 +92,7 @@ Bagi orang lain, alamat itu tetap halaman `404 Not Found` nginx biasa.
 
 1. Set password admin sekali (minimal 10 karakter; disimpan sebagai hash Argon2 di `admin.toml`):
    ```bash
-   sudo swingproxy-server admin password                              # systemd
-   sudo docker exec -it swingproxy swingproxy-server admin password   # Docker
+   sudo docker exec -it swingproxy swingproxy-server admin password
    ```
 2. Di browser, buat cookie `swingpro` bernilai `administrator` untuk domain itu. Contohnya buka path
    rahasia, tekan F12 → Console, lalu ketik `document.cookie="swingpro=administrator; path=/"` dan
@@ -205,7 +120,7 @@ tersambung, tapi tidak mengirim nama komputer: di portal ia tampil sebagai "‹n
 dan semua PC lama yang memakai kunci yang sama berbagi satu izin.
 
 Izin dimatikan (komputer baru langsung boleh, seperti sebelum 0.2.0): `require_approval = false` di
-`server.toml`, atau environment `SWINGPROXY_APPROVAL=off` (Docker: di `.env`). Komputer yang dinonaktifkan
+`server.toml`, atau `SWINGPROXY_APPROVAL=off` di `.env` lalu `sudo docker compose up -d`. Komputer yang dinonaktifkan
 tetap ditolak.
 
 ## Path rahasia sendiri
@@ -222,7 +137,7 @@ Atau isi file `.env` di folder `swingproxy-server`, lalu terapkan dengan `sudo d
 SWINGPROXY_PATH=/jalur-rahasia-saya
 ```
 
-Variabel lingkungan ini mengalahkan isi `server.toml`. Tanpa Docker, set `SWINGPROXY_PATH` di unit systemd.
+Variabel lingkungan ini mengalahkan isi `server.toml`.
 
 Kalau memakai Docker panel lain (misalnya poinhost), cukup tambahkan environment `SWINGPROXY_PATH`
 ke container `swingproxy`.
@@ -291,11 +206,11 @@ ditambahkan.
 ## Uninstall
 
 ```bash
-sudo bash deploy/uninstall.sh                             # hapus container/service, data, setelan nginx
+sudo bash deploy/uninstall.sh                             # hapus container, image, data, setelan nginx
 sudo bash deploy/uninstall.sh --purge vpn.domainanda.com  # + situs nginx dan sertifikat buatan setup.sh
 ```
 
-Docker, swap, dan situs nginx lain tidak disentuh. Semua link lama langsung tidak berlaku.
+Docker, folder git clone, dan situs nginx lain tidak disentuh. Semua link lama langsung tidak berlaku.
 
 ## Perangkat lain
 
@@ -322,8 +237,8 @@ Itu normal, karena tanpa kunci server memang berpura-pura tidak ada.
 
 ## Opsi di `server.toml`
 
-Di Docker, file ini ada di volume `swingproxy-data`. Lokasinya di host: `sudo docker volume inspect swingproxy-data`.
-Tanpa Docker, lokasinya `/etc/swingproxy/server.toml`.
+File ini ada di volume `swingproxy-data` (lokasinya di host: `sudo docker volume inspect swingproxy-data`).
+Setelah diubah: `sudo docker restart swingproxy`.
 
 | Opsi | Default | Arti |
 |---|---|---|
@@ -344,8 +259,10 @@ tls_cert = "/etc/letsencrypt/live/vpn.domainanda.com/fullchain.pem"
 tls_key = "/etc/letsencrypt/live/vpn.domainanda.com/privkey.pem"
 ```
 
-User `swingproxy` perlu izin membaca file sertifikat itu, dan service harus di-restart setiap kali
-sertifikat diperpanjang (`certbot renew --deploy-hook "systemctl restart swingproxy-server"`).
+Folder sertifikat perlu dipasang ke container (di `docker-compose.yml`, `volumes:` tambah
+`- /etc/letsencrypt:/etc/letsencrypt:ro`), user container (uid 10001) perlu izin membacanya, dan
+container harus di-restart setiap kali sertifikat diperpanjang
+(`certbot renew --deploy-hook "docker restart swingproxy"`).
 
 ## Jumper Cloud
 
@@ -373,10 +290,9 @@ src/
   portal.html    tampilan portal
   relay.rs       sambungkan ke internet (TCP/UDP), blokir alamat privat
   devices.rs     kunci per perangkat (hash SHA-256)
-Dockerfile       image dari git clone: unduh binary rilis CI (versi Cargo.toml), tanpa compile
-docker-compose.yml  container swingproxy dari git clone (docker compose up -d --build)
-deploy/docker/   Dockerfile untuk folder build/docker (membungkus binary di folder itu) + docker-compose.yml
-deploy/          package.sh (menyusun build/docker + build/service), setup.sh (Docker), uninstall.sh, install.sh (systemd), update.sh (swingproxy-update: Docker/systemd, dari rilis GitHub), common.sh, nginx_include.awk
+Dockerfile       image: unduh binary rilis CI (versi Cargo.toml) + cek checksum, tanpa compile
+docker-compose.yml  container swingproxy + volume swingproxy-data
+deploy/          setup.sh (pasang sekali: image, config, nginx, HTTPS, link), uninstall.sh, common.sh, nginx_include.awk
 ```
 
 Tes: `cargo test --workspace`.

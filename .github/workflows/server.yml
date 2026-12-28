@@ -1,12 +1,9 @@
 name: Server release
 
-# Binary swingproxy-server untuk VPS Linux, dibangun di GitHub supaya VPS
-# tidak perlu compile Rust. Hasilnya disusun seperti folder build/ dari
-# deploy/package.sh:
-#   build/docker   -> swingproxy-server-docker-<arch>.tar.gz  (setup.sh, Docker)
-#   build/service  -> swingproxy-server-service-<arch>.tar.gz (install.sh, systemd)
-# plus swingproxy-server-<arch>-linux.tar.gz untuk swingproxy-update, dan image
-# ghcr.io/andyresta/swingproxy-server (hanya membungkus binary yang sama).
+# Binary swingproxy-server untuk VPS Linux (statis, musl), dibangun di GitHub
+# supaya VPS tidak perlu compile Rust. Di VPS, dari git clone:
+#   cd swingproxy/swingproxy-server && git pull && sudo docker compose up -d --build
+# Dockerfile hanya mengunduh binary rilis ini (versi = Cargo.toml) dan mengecek checksum-nya.
 #
 #   git tag server-v0.2.0 && git push origin server-v0.2.0
 #
@@ -23,10 +20,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
-
-env:
-  IMAGE: ghcr.io/andyresta/swingproxy-server
 
 jobs:
   build:
@@ -35,10 +28,8 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            docker: amd64
             os: ubuntu-24.04
           - arch: aarch64
-            docker: arm64
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     env:
@@ -73,34 +64,15 @@ jobs:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: cargo build --release --locked --target "$TARGET"
-      - name: Folder build/docker + build/service
+      - name: Paket binary
         run: |
           bin="target/$TARGET/release/swingproxy-server"
           file "$bin"
           "$bin" --version
-          bash deploy/package.sh --bin "$bin" --out build
-          a=${{ matrix.arch }}
+          f="swingproxy-server-${{ matrix.arch }}-linux.tar.gz"
           mkdir -p dist
-          tar -C build -czf "dist/swingproxy-server-docker-$a.tar.gz" --transform 's,^docker,swingproxy-server-docker,' docker
-          tar -C build -czf "dist/swingproxy-server-service-$a.tar.gz" --transform 's,^service,swingproxy-server-service,' service
-          # Untuk swingproxy-update: binary + unit + update.sh di akar paket.
-          mkdir -p dist/pkg
-          cp "$bin" deploy/swingproxy-server.service deploy/update.sh dist/pkg/
-          tar -C dist/pkg -czf "dist/swingproxy-server-$a-linux.tar.gz" swingproxy-server swingproxy-server.service update.sh
-          rm -rf dist/pkg
-          (cd dist && for f in *.tar.gz; do sha256sum "$f" > "$f.sha256"; done && cat *.sha256)
-      - name: Image Docker dari build/docker
-        run: |
-          docker build -t "swingproxy-server:${{ matrix.docker }}" build/docker
-          docker run --rm "swingproxy-server:${{ matrix.docker }}" --version
-          docker run --rm --entrypoint test "swingproxy-server:${{ matrix.docker }}" -d /etc/swingproxy
-      - name: Push image per arsitektur
-        if: startsWith(github.ref, 'refs/tags/server-v')
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          tag="$IMAGE:${GITHUB_REF_NAME#server-v}-${{ matrix.docker }}"
-          docker tag "swingproxy-server:${{ matrix.docker }}" "$tag"
-          docker push "$tag"
+          tar -C "$(dirname "$bin")" -czf "dist/$f" swingproxy-server
+          (cd dist && sha256sum "$f" > "$f.sha256" && cat "$f.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: server-${{ matrix.arch }}
@@ -116,14 +88,6 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      # Satu nama image untuk kedua arsitektur, dibuat sebelum Release:
-      # Release hanya ada kalau image-nya ada.
-      - name: Image multi-arch
-        run: |
-          v=${GITHUB_REF_NAME#server-v}
-          echo "VERSION=$v" >> "$GITHUB_ENV"
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker buildx imagetools create -t "$IMAGE:$v" -t "$IMAGE:latest" "$IMAGE:$v-amd64" "$IMAGE:$v-arm64"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -135,20 +99,19 @@ jobs:
           body: |
             Server SwingPRO untuk VPS Linux (x86_64 dan aarch64, binary statis).
 
-            - `swingproxy-server-docker-<arch>.tar.gz`: folder siap deploy dengan Docker,
-              lalu `sudo bash deploy/setup.sh vpn.domainanda.com`
-            - `swingproxy-server-service-<arch>.tar.gz`: folder siap deploy sebagai service
-              systemd, lalu `sudo bash deploy/install.sh vpn.domainanda.com`
-            - image `ghcr.io/andyresta/swingproxy-server:${{ env.VERSION }}`
+            Dipakai otomatis oleh `docker compose up -d --build` dari git clone (tanpa compile):
 
-            Dari git clone: `cd swingproxy-server && git pull && sudo docker compose up -d --build`
-            (mengunduh binary rilis ini, tanpa compile).
+            ```bash
+            git clone https://github.com/andyresta/swingproxy.git    # pertama kali
+            cd swingproxy/swingproxy-server
+            sudo bash deploy/setup.sh vpn.domainanda.com
 
-            Server yang sudah terpasang dari paket/ghcr (Docker maupun systemd): `sudo swingproxy-update`
-      # Cara git clone (docker compose up -d --build) memakai rilis yang baru dibuat.
+            git pull && sudo docker compose up -d --build              # update
+            ```
+      # Memastikan cara git clone (docker compose up -d --build) jalan dengan rilis ini.
       - uses: actions/checkout@v4
-      - name: Uji Dockerfile git clone
+      - name: Uji docker compose build dari git clone
         working-directory: swingproxy-server
         run: |
           docker compose build
-          docker run --rm swingproxy-server:local --version | tee /dev/stderr | grep -qx "swingproxy-server $VERSION"
+          docker run --rm swingproxy-server:local --version | tee /dev/stderr | grep -qx "swingproxy-server ${GITHUB_REF_NAME#server-v}"
