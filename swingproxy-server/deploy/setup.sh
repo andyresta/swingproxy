@@ -95,6 +95,13 @@ if [[ -n $SECRET_PATH ]]; then
     exit 1
   fi
 fi
+ADMIN_PW=$(get_env SWINGPROXY_ADMIN_PASSWORD)
+if [[ -n $ADMIN_PW && $ADMIN_PW != '$argon2'* && ${#ADMIN_PW} -lt 10 ]]; then
+  echo "SWINGPROXY_ADMIN_PASSWORD di .env terlalu pendek: minimal 10 karakter." >&2
+  exit 1
+fi
+unset ADMIN_PW
+
 case "$(get_env SWINGPROXY_AUTH)" in
   path|none|open)
     if [[ -n $SECRET_PATH && ${#SECRET_PATH} -lt 13 ]]; then
@@ -184,7 +191,7 @@ fi
 cat <<EOF
 
 Perintah lain:
-  Password portal admin     : sudo docker exec -it swingpro-server swingproxy-server admin password
+  Password portal admin     : isi SWINGPROXY_ADMIN_PASSWORD='...' di .env, lalu sudo docker compose up -d
   Link untuk perangkat lain : sudo docker exec swingpro-server swingproxy-server device add macbook --link-only
   Daftar perangkat          : sudo docker exec swingpro-server swingproxy-server device list
   Blok nginx (lagi)         : sudo docker exec swingpro-server swingproxy-server nginx

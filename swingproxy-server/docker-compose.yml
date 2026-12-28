@@ -33,6 +33,8 @@ services:
       SWINGPROXY_PUBLIC_URL: ${SWINGPROXY_PUBLIC_URL:-}
       # off = komputer baru langsung boleh tersambung tanpa izin admin (default: wajib izin).
       SWINGPROXY_APPROVAL: ${SWINGPROXY_APPROVAL:-}
+      # Password portal admin (min. 10 karakter, atau hash $argon2...). Mengalahkan admin.toml.
+      SWINGPROXY_ADMIN_PASSWORD: ${SWINGPROXY_ADMIN_PASSWORD:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
