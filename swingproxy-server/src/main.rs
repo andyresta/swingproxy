@@ -1,3 +1,5 @@
+mod admin;
+mod approval;
 mod config;
 mod devices;
 mod relay;
@@ -37,6 +39,9 @@ enum Cmd {
     /// Manage device keys
     #[command(subcommand)]
     Device(DeviceCmd),
+    /// Admin portal (the secret path in a browser)
+    #[command(subcommand)]
+    Admin(AdminCmd),
     /// Print the nginx snippet for this config
     Nginx,
     /// Print the connection link (for `auth = path`, i.e. no keys)
@@ -56,6 +61,16 @@ enum DeviceCmd {
     List,
     /// Revoke a device's key
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum AdminCmd {
+    /// Set the admin portal password (asked twice)
+    Password {
+        /// Read the password from one line of standard input instead (for scripts)
+        #[arg(long)]
+        stdin: bool,
+    },
 }
 
 fn nginx_snippet(cfg: &Config) -> String {
@@ -90,6 +105,9 @@ fn new_config(listen: String, public_url: Option<String>) -> Result<Config> {
         allow_private: false,
         auth: config::AuthMode::Key,
         devices_file: PathBuf::from("devices.toml"),
+        require_approval: true,
+        admin_file: PathBuf::from("admin.toml"),
+        state_dir: None,
     };
     cfg.apply_env(|k| std::env::var(k).ok());
     cfg.validate()?;
@@ -121,6 +139,29 @@ fn main() -> Result<()> {
             match cfg.client_link(None) {
                 Some(link) => println!("{link}"),
                 None => bail!("set public_url (or SWINGPROXY_PUBLIC_URL) to print a link"),
+            }
+        }
+        Cmd::Admin(AdminCmd::Password { stdin }) => {
+            let cfg = Config::load(&cli.config)?;
+            let path = cfg.admin_path(&cli.config);
+            let pw = if stdin {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line.trim_end_matches(['\r', '\n']).to_string()
+            } else {
+                let a = rpassword::prompt_password(format!("New admin password (min {} characters): ", admin::MIN_PASSWORD))?;
+                let b = rpassword::prompt_password("Repeat: ")?;
+                if a != b {
+                    bail!("the two passwords differ, nothing changed");
+                }
+                a
+            };
+            admin::set_password(&path, &pw)?;
+            println!("Admin password saved ({}).\n", path.display());
+            println!("To open the portal: in your browser set the cookie {}={} for your domain,", admin::GATE_COOKIE, admin::GATE_VALUE);
+            match cfg.client_link(None) {
+                Some(url) => println!("then open {url} and type the password in the field under the 404 page."),
+                None => println!("then open https://<your domain>{} and type the password under the 404 page.", cfg.path),
             }
         }
         Cmd::Device(d) => {

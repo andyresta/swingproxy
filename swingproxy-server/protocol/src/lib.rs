@@ -25,3 +25,18 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// HTTP header the client uses to tell the server which protocol it speaks.
 pub const VERSION_HEADER: &str = "x-swingproxy-version";
+
+/// Which computer is connecting, so the server admin can tell PCs apart and
+/// allow each one. All optional: older clients send none of them.
+/// A stable random-looking id of this computer (hex, derived from the OS machine id).
+pub const DEVICE_ID_HEADER: &str = "x-swingpro-device-id";
+/// The computer name (ASCII; other characters become `?`).
+pub const DEVICE_NAME_HEADER: &str = "x-swingpro-device-name";
+/// Operating system and architecture, e.g. `windows x86_64`.
+pub const DEVICE_OS_HEADER: &str = "x-swingpro-os";
+/// Client app version, e.g. `0.2.9`.
+pub const CLIENT_VERSION_HEADER: &str = "x-swingpro-client";
+
+/// Set by the server on a refused handshake (HTTP 403) when this computer
+/// still waits for the admin to allow it. Value: `pending`.
+pub const APPROVAL_HEADER: &str = "x-swingpro-approval";

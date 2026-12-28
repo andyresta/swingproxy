@@ -95,9 +95,7 @@ impl DeviceStore {
         DeviceStore { path, cache: Mutex::new((None, Vec::new())) }
     }
 
-    /// Returns the device name if `token` is valid.
-    pub fn verify(&self, token: &str) -> Option<String> {
-        let (id, secret) = token.trim().split_once('.')?;
+    fn fresh(&self) -> std::sync::MutexGuard<'_, (Option<SystemTime>, Vec<Device>)> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         if mtime != cache.0 || cache.0.is_none() {
@@ -106,9 +104,21 @@ impl DeviceStore {
                 Err(e) => tracing::warn!("cannot read {}: {e}", self.path.display()),
             }
         }
+        cache
+    }
+
+    /// Returns the device if `token` is valid.
+    pub fn verify(&self, token: &str) -> Option<Device> {
+        let (id, secret) = token.trim().split_once('.')?;
+        let cache = self.fresh();
         let dev = cache.1.iter().find(|d| d.id == id && !d.disabled)?;
         let got = hash_secret(secret);
-        ct_eq(got.as_bytes(), dev.secret_sha256.as_bytes()).then(|| dev.name.clone())
+        ct_eq(got.as_bytes(), dev.secret_sha256.as_bytes()).then(|| dev.clone())
+    }
+
+    /// All devices (keys), as in devices.toml.
+    pub fn list(&self) -> Vec<Device> {
+        self.fresh().1.clone()
     }
 }
 
@@ -124,15 +134,16 @@ mod tests {
         let token = add(&path, "laptop").unwrap();
         assert!(add(&path, "laptop").is_err());
         let store = DeviceStore::new(path.clone());
-        assert_eq!(store.verify(&token).as_deref(), Some("laptop"));
-        assert_eq!(store.verify("bad.token"), None);
+        assert_eq!(store.verify(&token).map(|d| d.name).as_deref(), Some("laptop"));
+        assert_eq!(store.list().len(), 1);
+        assert!(store.verify("bad.token").is_none());
         let (id, _) = token.split_once('.').unwrap();
-        assert_eq!(store.verify(&format!("{id}.wrong")), None);
+        assert!(store.verify(&format!("{id}.wrong")).is_none());
         std::thread::sleep(std::time::Duration::from_millis(20));
         remove(&path, "laptop").unwrap();
         // Force mtime change detection even on coarse filesystems.
         store.cache.lock().unwrap().0 = None;
-        assert_eq!(store.verify(&token), None);
+        assert!(store.verify(&token).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1,7 +1,11 @@
 services:
   swingproxy:
+    # The image only wraps the ready-made binary in this folder (Dockerfile):
+    # deploy/setup.sh builds it in seconds, nothing is compiled. Updates
+    # (swingproxy-update) pull the same image from ghcr.io instead.
+    # SWINGPROXY_VERSION in .env names the version; written by setup.sh / swingproxy-update.
     build: .
-    image: swingproxy-server:local
+    image: ghcr.io/andyresta/swingproxy-server:${SWINGPROXY_VERSION:-latest}
     container_name: swingproxy
     restart: unless-stopped
     # Host network: the server listens on 127.0.0.1:9443 of the VPS itself,
@@ -21,6 +25,8 @@ services:
       SWINGPROXY_AUTH: ${SWINGPROXY_AUTH:-}
       # Alamat publik untuk link, contoh https://vpn.domain.com (kosong = dari server.toml).
       SWINGPROXY_PUBLIC_URL: ${SWINGPROXY_PUBLIC_URL:-}
+      # off = komputer baru langsung boleh tersambung tanpa izin admin (default: wajib izin).
+      SWINGPROXY_APPROVAL: ${SWINGPROXY_APPROVAL:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

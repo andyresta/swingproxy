@@ -5,14 +5,22 @@
 #   sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-saya   # path rahasia sendiri
 #   sudo bash deploy/setup.sh vpn.domainanda.com --no-key             # tanpa kunci, cukup URL + path
 #
-# Memasang Docker bila belum ada, build image, menjalankan container
-# "swingproxy" (restart otomatis), mengatur nginx + HTTPS untuk domain,
-# lalu menampilkan link koneksi pertama. Aman dijalankan ulang untuk update.
+# Dijalankan dari folder build/docker (deploy/package.sh, atau paket rilis
+# swingproxy-server-docker-<arch>.tar.gz). Memasang Docker bila belum ada,
+# membuat image dari binary swingproxy-server di folder itu (tanpa compile;
+# tanpa binary: image rilis dari ghcr.io), menjalankan container "swingproxy"
+# (restart otomatis), mengatur nginx + HTTPS untuk domain, lalu menampilkan
+# link koneksi pertama. Aman dijalankan ulang. Update berikutnya: sudo swingproxy-update
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $EUID -ne 0 ]]; then
   echo "Jalankan dengan sudo: sudo bash deploy/setup.sh vpn.domainanda.com" >&2
+  exit 1
+fi
+if [[ ! -f docker-compose.yml ]]; then
+  echo "Jalankan dari folder build/docker: buat dengan 'bash deploy/package.sh --release',"  >&2
+  echo "atau unduh swingproxy-server-docker-<arch>.tar.gz dari github.com/andyresta/swingproxy/releases." >&2
   exit 1
 fi
 DOMAIN=""
@@ -37,6 +45,13 @@ if [[ -z $DOMAIN ]]; then
   exit 1
 fi
 
+set_env() {  # set_env NAME VALUE -> .env (dibaca docker compose)
+  touch .env
+  sed -i "/^$1=/d" .env
+  echo "$1=$2" >> .env
+}
+unset_env() { [[ -f .env ]] && sed -i "/^$1=/d" .env || true; }
+
 # Path rahasia sendiri: simpan di .env (dibaca docker compose).
 if [[ -n $CUSTOM_PATH ]]; then
   [[ $CUSTOM_PATH == /* ]] || CUSTOM_PATH="/$CUSTOM_PATH"
@@ -47,11 +62,6 @@ if [[ -n $CUSTOM_PATH ]]; then
   set_env SWINGPROXY_PATH "$CUSTOM_PATH"
 fi
 
-set_env() {  # set_env NAME VALUE -> .env (dibaca docker compose)
-  touch .env
-  sed -i "/^$1=/d" .env
-  echo "$1=$2" >> .env
-}
 if [[ $NO_KEY == 1 ]]; then
   set_env SWINGPROXY_AUTH path
   if [[ -n $CUSTOM_PATH && ${#CUSTOM_PATH} -lt 13 ]]; then
@@ -84,21 +94,21 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 systemctl enable --now docker >/dev/null 2>&1 || true
 
-# RAM kecil (≤1.5 GB) tanpa swap: build bisa kehabisan memori.
-mem_kb=$(awk '/^MemTotal/ {print $2}' /proc/meminfo)
-swap_kb=$(awk '/^SwapTotal/ {print $2}' /proc/meminfo)
-if (( mem_kb < 1500000 && swap_kb == 0 )); then
-  say "RAM kecil, menambah swap 2 GB sementara untuk build"
-  if [[ ! -f /swapfile ]]; then
-    fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
-    chmod 600 /swapfile
-    mkswap /swapfile >/dev/null
+unset_env COMPOSE_FILE   # setelan lama (build dari source), tidak dipakai lagi
+if [[ -f swingproxy-server ]]; then
+  # Binary yang sudah jadi di folder ini: image hanya membungkusnya.
+  VER=$(./swingproxy-server --version 2>/dev/null | awk '{print $2}') ||
+    { echo "Binary swingproxy-server di folder ini tidak bisa jalan di VPS ini (arsitektur lain?)." >&2; exit 1; }
+  set_env SWINGPROXY_VERSION "$VER"
+  say "Membuat image dari binary swingproxy-server $VER (tanpa compile)"
+  docker compose build
+else
+  say "Mengunduh image rilis (ghcr.io/andyresta/swingproxy-server:$(sed -n 's/^SWINGPROXY_VERSION=//p' .env 2>/dev/null | grep . || echo latest))"
+  if ! docker pull "ghcr.io/andyresta/swingproxy-server:$(sed -n 's/^SWINGPROXY_VERSION=//p' .env 2>/dev/null | grep . || echo latest)"; then
+    echo "Image belum bisa diunduh. Cek ada rilis server-v* dan package ghcr-nya publik." >&2
+    exit 1
   fi
-  swapon /swapfile 2>/dev/null || true
 fi
-
-say "Build image (pertama kali bisa 5-10 menit)"
-docker compose build
 
 if ! docker compose run --rm --no-deps --entrypoint test swingproxy -f /etc/swingproxy/server.toml; then
   say "Membuat config"
@@ -106,13 +116,14 @@ if ! docker compose run --rm --no-deps --entrypoint test swingproxy -f /etc/swin
 fi
 
 say "Menjalankan container"
-docker compose up -d
+docker compose up -d --no-build
 sleep 2
 if [[ $(docker inspect -f '{{.State.Running}}' swingproxy 2>/dev/null) != true ]]; then
   docker compose logs --tail 30
   echo "Container gagal jalan, lihat log di atas." >&2
   exit 1
 fi
+install -m 0755 deploy/update.sh /usr/local/sbin/swingproxy-update
 
 setup_nginx
 show_first_link
@@ -125,5 +136,7 @@ Perintah lain:
   Cabut perangkat           : sudo docker exec swingproxy swingproxy-server device remove laptop
   Lihat log                 : sudo docker logs -f swingproxy
   Restart                   : sudo docker restart swingproxy
+  Password portal admin     : sudo docker exec -it swingproxy swingproxy-server admin password
+  Update ke rilis terbaru   : sudo swingproxy-update
   Uninstall                 : sudo bash deploy/uninstall.sh
 EOF

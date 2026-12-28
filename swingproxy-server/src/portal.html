@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="csrf" content="{{CSRF}}">
+<title>SwingPRO Server</title>
+<style nonce="{{NONCE}}">
+:root {
+  --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #2563eb; --ok: #15803d; --okbg: #dcfce7; --warn: #b45309; --warnbg: #fef3c7;
+  --bad: #b91c1c; --badbg: #fee2e2; --live: #0e7490;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --card: #181b21; --text: #e6e8ec; --muted: #9aa1ad; --line: #2a2f38;
+    --accent: #60a5fa; --ok: #4ade80; --okbg: #14321f; --warn: #fbbf24; --warnbg: #3a2c0b;
+    --bad: #f87171; --badbg: #3b1414; --live: #22d3ee; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 1; }
+header h1 { font-size: 16px; margin: 0; }
+header .sp { flex: 1; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+.chip.warn { background: var(--warnbg); color: var(--warn); border-color: transparent; }
+main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 60px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 18px; overflow: hidden; }
+section > h2 { font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+section > h2 .n { font-weight: 400; color: var(--muted); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.stat b { display: block; font-size: 20px; }
+.stat span { color: var(--muted); font-size: 12px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+th.num { text-align: right; }
+.pc b { display: block; }
+.sub { color: var(--muted); font-size: 12px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+.badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.badge.allowed { background: var(--okbg); color: var(--ok); }
+.badge.pending { background: var(--warnbg); color: var(--warn); }
+.badge.disabled, .badge.revoked { background: var(--badbg); color: var(--bad); }
+.badge.live { color: var(--live); }
+.acts { white-space: nowrap; text-align: right; }
+button { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; margin-left: 4px; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); }
+.empty { padding: 14px 16px; color: var(--muted); }
+.pending-list { padding: 4px 0; }
+.req { display: flex; gap: 14px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.req:last-child { border-bottom: 0; }
+.req .info { flex: 1; min-width: 0; }
+.note { color: var(--muted); font-size: 12px; padding: 10px 16px; border-top: 1px solid var(--line); }
+#err { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; background: var(--badbg); color: var(--bad); }
+@media (max-width: 760px) { .hide-sm { display: none; } th, td { padding: 8px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SwingPRO Server</h1>
+  <span class="chip">v{{VERSION}}</span>
+  <span class="chip" id="mode"></span>
+  <span class="chip warn" id="mem" hidden>data tidak tersimpan permanen</span>
+  <span class="sp"></span>
+  <span class="sub" id="upd"></span>
+  <button id="logout">Keluar</button>
+</header>
+<main>
+  <div id="err"></div>
+  <div class="stats">
+    <div class="stat"><b id="s-live">0</b><span>tersambung sekarang</span></div>
+    <div class="stat"><b id="s-pend">0</b><span>menunggu izin</span></div>
+    <div class="stat"><b id="s-up">0 B/s</b><span>upload semua perangkat</span></div>
+    <div class="stat"><b id="s-down">0 B/s</b><span>download semua perangkat</span></div>
+  </div>
+
+  <section>
+    <h2>Permintaan masuk <span class="n" id="n-pend"></span></h2>
+    <div class="pending-list" id="pending"></div>
+  </section>
+
+  <section>
+    <h2>Perangkat aktif <span class="n" id="n-live"></span></h2>
+    <table>
+      <thead><tr><th>Komputer</th><th class="hide-sm">IP</th><th class="hide-sm">Sejak</th><th class="num">Upload</th><th class="num">Download</th><th class="num">Kecepatan ↑ / ↓</th><th></th></tr></thead>
+      <tbody id="live"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Semua komputer <span class="n" id="n-pcs"></span></h2>
+    <table>
+      <thead><tr><th>Komputer</th><th>Status</th><th class="hide-sm">Kunci</th><th class="hide-sm">Terakhir terlihat</th><th class="num">Total upload</th><th class="num">Total download</th><th></th></tr></thead>
+      <tbody id="pcs"></tbody>
+    </table>
+    <div class="note">Nonaktifkan: komputer diputus dan ditolak sampai diizinkan lagi. Hapus: komputer dilupakan; kalau tersambung lagi, ia masuk ke permintaan baru.</div>
+  </section>
+
+  <section id="keys-sec">
+    <h2>Kunci perangkat <span class="n" id="n-keys"></span></h2>
+    <table>
+      <thead><tr><th>Nama kunci</th><th class="hide-sm">ID</th><th class="hide-sm">Dibuat</th><th>Status</th><th>Dipakai oleh</th><th></th></tr></thead>
+      <tbody id="keys"></tbody>
+    </table>
+    <div class="note">Kunci baru dibuat di VPS: <span class="mono">swingproxy-server device add &lt;nama&gt;</span>. Cabut: semua komputer yang memakai kunci itu diputus dan ditolak.</div>
+  </section>
+</main>
+<script nonce="{{NONCE}}">
+"use strict";
+const csrf = document.querySelector('meta[name="csrf"]').content;
+const $ = (id) => document.getElementById(id);
+let prev = new Map(), prevAt = 0, last = null, busy = false;
+
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  if (props) for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else if (k === "title") e.title = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+function bytes(n) {
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; n = Number(n) || 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(n < 10 ? 2 : 1) : n.toFixed(0)) + " " + u[i];
+}
+const rate = (n) => bytes(n) + "/s";
+function ago(t, now) {
+  const s = Math.max(0, now - t);
+  if (s < 60) return "baru saja";
+  if (s < 3600) return Math.floor(s / 60) + " mnt lalu";
+  if (s < 86400) return Math.floor(s / 3600) + " jam lalu";
+  return Math.floor(s / 86400) + " hari lalu";
+}
+function dur(t, now) {
+  const s = Math.max(0, now - t), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? h + " j " + m + " m" : m ? m + " mnt" : (s % 60) + " dtk";
+}
+const when = (t) => new Date(t * 1000).toLocaleString("id-ID");
+const STATUS = { allowed: "diizinkan", pending: "menunggu izin", disabled: "nonaktif" };
+
+function btn(label, cls, action, id, ask) {
+  const b = el("button", { class: cls || "", text: label });
+  b.addEventListener("click", async () => {
+    if (ask && !confirm(ask)) return;
+    b.disabled = true;
+    await act(action, id);
+    b.disabled = false;
+  });
+  return b;
+}
+function pcCell(p) {
+  const extra = [p.os, p.client ? "SwingPRO " + p.client : ""].filter(Boolean).join(" · ");
+  return el("td", { class: "pc" }, el("b", { text: p.name || "(tanpa nama)" }),
+    el("span", { class: "sub", text: extra || "—" }), el("div", { class: "sub mono", text: p.id, title: "ID komputer" }));
+}
+function pcActions(p) {
+  const td = el("td", { class: "acts" });
+  if (p.status !== "allowed") td.append(btn("Izinkan", "primary", "allow", p.id));
+  if (p.status !== "disabled") td.append(btn("Nonaktifkan", "", "disable", p.id, "Nonaktifkan " + p.name + "? Komputer ini langsung diputus."));
+  td.append(btn("Hapus", "danger", "delete", p.id, "Hapus " + p.name + " dari daftar? Kalau tersambung lagi, ia harus diizinkan ulang."));
+  return td;
+}
+function fill(tbody, rows, cols, emptyText) {
+  tbody.replaceChildren(...(rows.length ? rows : [el("tr", null, el("td", { class: "empty", colspan: String(cols), text: emptyText }))]));
+}
+
+function render(s) {
+  const now = s.now, byId = new Map(s.pcs.map((p) => [p.id, p]));
+  $("mode").textContent = s.require_approval ? "izin perangkat: wajib" : "izin perangkat: otomatis";
+  $("mem").hidden = s.persistent;
+  $("upd").textContent = "diperbarui " + new Date().toLocaleTimeString("id-ID");
+
+  // live rates from the previous poll
+  const t = performance.now(), dt = prevAt ? (t - prevAt) / 1000 : 0, rates = new Map();
+  let upAll = 0, downAll = 0;
+  for (const l of s.live) {
+    const p = prev.get(l.conn);
+    const r = p && dt > 0 ? [Math.max(0, (l.up - p.up) / dt), Math.max(0, (l.down - p.down) / dt)] : [0, 0];
+    rates.set(l.conn, r); upAll += r[0]; downAll += r[1];
+  }
+  prev = new Map(s.live.map((l) => [l.conn, l])); prevAt = t;
+
+  const pending = s.pcs.filter((p) => p.status === "pending");
+  $("s-live").textContent = s.live.length;
+  $("s-pend").textContent = pending.length;
+  $("s-up").textContent = rate(upAll);
+  $("s-down").textContent = rate(downAll);
+  $("n-pend").textContent = pending.length ? "(" + pending.length + ")" : "";
+  $("n-live").textContent = "(" + s.live.length + ")";
+  $("n-pcs").textContent = "(" + s.pcs.length + ")";
+
+  const pend = $("pending");
+  if (!pending.length) pend.replaceChildren(el("div", { class: "empty", text: "Tidak ada komputer yang menunggu izin." }));
+  else pend.replaceChildren(...pending.map((p) => el("div", { class: "req" },
+    el("div", { class: "info" },
+      el("b", { text: p.name || "(tanpa nama)" }),
+      el("div", { class: "sub", text: [p.os, p.client ? "SwingPRO " + p.client : "", p.key ? "kunci: " + p.key : ""].filter(Boolean).join(" · ") }),
+      el("div", { class: "sub", text: "IP " + (p.last_ip || "?") + " · pertama minta " + ago(p.first_seen, now) + " · terakhir " + ago(p.last_seen, now) }),
+      el("div", { class: "sub mono", text: p.id })),
+    btn("Izinkan", "primary", "allow", p.id),
+    btn("Tolak", "", "disable", p.id, "Tolak " + p.name + "? Komputer ini akan nonaktif sampai diizinkan."),
+    btn("Hapus", "danger", "delete", p.id))));
+
+  fill($("live"), s.live.map((l) => {
+    const p = byId.get(l.pc) || { id: l.pc, name: l.pc, status: "allowed" }, r = rates.get(l.conn);
+    return el("tr", null, pcCell(p),
+      el("td", { class: "hide-sm mono", text: l.ip }),
+      el("td", { class: "hide-sm", text: dur(l.since, now), title: when(l.since) }),
+      el("td", { class: "num", text: bytes(l.up) }),
+      el("td", { class: "num", text: bytes(l.down) }),
+      el("td", { class: "num", text: rate(r[0]) + " / " + rate(r[1]) }),
+      el("td", { class: "acts" }, btn("Nonaktifkan", "", "disable", p.id, "Nonaktifkan " + p.name + "? Komputer ini langsung diputus.")));
+  }), 7, "Tidak ada perangkat yang tersambung.");
+
+  const liveIds = new Set(s.live.map((l) => l.pc));
+  fill($("pcs"), s.pcs.map((p) => el("tr", null, pcCell(p),
+    el("td", null, el("span", { class: "badge " + p.status, text: STATUS[p.status] || p.status }),
+      liveIds.has(p.id) ? el("div", { class: "badge live", text: "● tersambung" }) : null),
+    el("td", { class: "hide-sm", text: p.key || "—" }),
+    el("td", { class: "hide-sm", title: when(p.last_seen) }, el("div", { text: ago(p.last_seen, now) }), el("div", { class: "sub mono", text: p.last_ip || "" })),
+    el("td", { class: "num", text: bytes(p.up) }),
+    el("td", { class: "num", text: bytes(p.down) }),
+    pcActions(p))), 7, "Belum ada komputer yang pernah tersambung.");
+
+  $("keys-sec").hidden = !s.key_mode;
+  $("n-keys").textContent = "(" + s.keys.length + ")";
+  fill($("keys"), s.keys.map((k) => {
+    const users = s.pcs.filter((p) => p.key_id === k.id).map((p) => p.name);
+    const st = k.revoked ? ["revoked", "dicabut"] : k.disabled ? ["disabled", "nonaktif (file)"] : ["allowed", "aktif"];
+    const td = el("td", { class: "acts" });
+    if (k.revoked) td.append(btn("Aktifkan lagi", "", "restore_key", k.id));
+    else td.append(btn("Cabut", "danger", "revoke_key", k.id, "Cabut kunci " + k.name + "? Semua komputer yang memakainya diputus."));
+    return el("tr", null, el("td", null, el("b", { text: k.name })),
+      el("td", { class: "hide-sm mono", text: k.id }),
+      el("td", { class: "hide-sm", text: k.created ? when(k.created) : "—" }),
+      el("td", null, el("span", { class: "badge " + st[0], text: st[1] })),
+      el("td", { class: "sub", text: users.length ? users.join(", ") : "belum dipakai" }),
+      td);
+  }), 6, "Belum ada kunci.");
+}
+
+function showErr(msg) { const e = $("err"); e.textContent = msg; e.style.display = msg ? "block" : "none"; }
+
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await fetch(location.pathname + "?api=state", { credentials: "same-origin", cache: "no-store" });
+    if (r.status === 404) { location.reload(); return; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    last = await r.json();
+    render(last);
+    showErr("");
+  } catch (e) {
+    showErr("Tidak bisa memuat data: " + e.message);
+  } finally { busy = false; }
+}
+
+async function act(action, id) {
+  try {
+    const r = await fetch(location.pathname, {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ csrf, action, id: id || "" }),
+    });
+    if (r.status === 404) { location.reload(); return; }
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) showErr(j.error || "Aksi gagal (data mungkin sudah berubah).");
+  } catch (e) { showErr("Aksi gagal: " + e.message); }
+  await refresh();
+}
+
+$("logout").addEventListener("click", async () => { await act("logout"); location.reload(); });
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -43,10 +43,30 @@ pub struct Config {
     /// Device list, relative to the config file's directory.
     #[serde(default = "default_devices_file")]
     pub devices_file: PathBuf,
+    /// A computer connecting for the first time waits until the admin allows
+    /// it in the portal (the secret path, opened in a browser). On by default.
+    #[serde(default = "default_true")]
+    pub require_approval: bool,
+    /// Admin password hash (`swingproxy-server admin password`), relative to
+    /// the config file's directory.
+    #[serde(default = "default_admin_file")]
+    pub admin_file: PathBuf,
+    /// Where the server writes its own state (approvals.toml). Default: the
+    /// systemd state directory ($STATE_DIRECTORY) or else the config directory.
+    #[serde(default)]
+    pub state_dir: Option<PathBuf>,
 }
 
 fn default_devices_file() -> PathBuf {
     PathBuf::from("devices.toml")
+}
+
+fn default_admin_file() -> PathBuf {
+    PathBuf::from("admin.toml")
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Config {
@@ -80,6 +100,9 @@ impl Config {
                 _ => AuthMode::Key,
             };
         }
+        if let Some(a) = get("SWINGPROXY_APPROVAL") {
+            self.require_approval = !matches!(a.to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no" | "tidak");
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -109,6 +132,21 @@ impl Config {
         } else {
             config_dir(config_path).join(&self.devices_file)
         }
+    }
+
+    pub fn admin_path(&self, config_path: &Path) -> PathBuf {
+        if self.admin_file.is_absolute() { self.admin_file.clone() } else { config_dir(config_path).join(&self.admin_file) }
+    }
+
+    /// The directory for approvals.toml: `state_dir`, else systemd's
+    /// $STATE_DIRECTORY, else the config directory.
+    pub fn state_path(&self, config_path: &Path, env_state_dir: Option<String>) -> PathBuf {
+        let dir = self
+            .state_dir
+            .clone()
+            .or_else(|| env_state_dir.filter(|s| !s.trim().is_empty()).map(|s| PathBuf::from(s.split(':').next().unwrap_or(&s))))
+            .unwrap_or_else(|| config_dir(config_path));
+        dir.join("approvals.toml")
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -181,7 +219,23 @@ mod tests {
             allow_private: false,
             auth: AuthMode::Key,
             devices_file: default_devices_file(),
+            require_approval: true,
+            admin_file: default_admin_file(),
+            state_dir: None,
         }
+    }
+
+    #[test]
+    fn old_config_gets_new_defaults() {
+        let c: Config = toml::from_str("listen = \"127.0.0.1:9443\"\npath = \"/abc\"\n").unwrap();
+        assert!(c.require_approval);
+        assert_eq!(c.admin_path(Path::new("/etc/swingproxy/server.toml")), Path::new("/etc/swingproxy/admin.toml"));
+        let p = Path::new("/etc/swingproxy/server.toml");
+        assert_eq!(c.state_path(p, Some("/var/lib/swingproxy".into())), Path::new("/var/lib/swingproxy/approvals.toml"));
+        assert_eq!(c.state_path(p, None), Path::new("/etc/swingproxy/approvals.toml"));
+        let mut c = c;
+        c.apply_env(|k| (k == "SWINGPROXY_APPROVAL").then(|| "off".to_string()));
+        assert!(!c.require_approval);
     }
 
     #[test]
