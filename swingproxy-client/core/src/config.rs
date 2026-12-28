@@ -37,6 +37,42 @@ impl RouteMode {
     }
 }
 
+/// Desktop app: which layout the window uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UiStyle {
+    /// One long settings page, every option explained in place.
+    #[default]
+    Classic,
+    /// Tabs and a short settings menu; explanations open on demand.
+    Compact,
+}
+
+/// Desktop app: light or dark colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Desktop app: the main colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Tint {
+    /// The layout's own colour.
+    #[default]
+    Default,
+    // Pastels.
+    Mint,
+    Sky,
+    Lavender,
+    Rose,
+    Peach,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientConfig {
     /// `https://KEY@host/path` from `swingproxy-server device add`.
@@ -75,6 +111,15 @@ pub struct ClientConfig {
     /// connection keeps running. Off = closing the window quits.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// Desktop app: layout of the window.
+    #[serde(default)]
+    pub ui_style: UiStyle,
+    /// Desktop app: light, dark, or like the system.
+    #[serde(default)]
+    pub appearance: Appearance,
+    /// Desktop app: main colour.
+    #[serde(default)]
+    pub tint: Tint,
     /// VPN server, or jumpers (other PCs running SwingPRO).
     #[serde(default)]
     pub route: RouteMode,
@@ -105,6 +150,9 @@ impl Default for ClientConfig {
     fn default() -> Self {
         ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fake_ip: false, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
             close_to_tray: true,
+            ui_style: UiStyle::Classic,
+            appearance: Appearance::System,
+            tint: Tint::Default,
             route: RouteMode::Vpn,
             jumpers: Vec::new(),
             jumper_use: String::new(),
@@ -161,6 +209,15 @@ impl ClientConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_settings_default_and_round_trip() {
+        let old: ClientConfig = toml::from_str("").unwrap();
+        assert_eq!((old.ui_style, old.appearance, old.tint), (UiStyle::Classic, Appearance::System, Tint::Default));
+        let cfg = ClientConfig { ui_style: UiStyle::Compact, appearance: Appearance::Dark, tint: Tint::Lavender, ..ClientConfig::default() };
+        let back: ClientConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!((back.ui_style, back.appearance, back.tint), (UiStyle::Compact, Appearance::Dark, Tint::Lavender));
+    }
 
     /// Mix no longer exists: a config saved with it (or without a route) uses the VPN.
     #[test]

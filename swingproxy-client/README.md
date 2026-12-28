@@ -30,7 +30,15 @@ Hasil build ada di `target\release\swingpro.exe` dan `target\release\swingpro-cl
 4. Kembali (←), lalu nyalakan **saklar besar** di tengah. Warna saklarnya: ungu = terhubung lewat
    VPN, oranye = VPN tidak terjangkau dan memakai jaringan biasa (fallback), abu-abu = mati.
 
-Tema terang/gelap otomatis mengikuti pengaturan sistem.
+### Tema
+
+Pengaturan → Aplikasi:
+
+- **Tema**: **Klasik** (bawaan, satu halaman pengaturan) atau **Ringkas** (tab di bawah, menu pengaturan
+  pendek, penjelasan dibuka lewat ikon **?**). Di tema Ringkas, tombol power langsung meminta izin
+  administrator kalau dibutuhkan.
+- **Warna**: Bawaan, atau pastel Mint, Langit, Lavender, Mawar, Persik.
+- **Mode**: Sistem (bawaan, mengikuti pengaturan sistem), Terang, Gelap.
 
 ### Tray (sejak 0.2.5)
 
