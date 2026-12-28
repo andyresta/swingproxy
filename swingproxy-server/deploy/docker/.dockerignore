@@ -1,3 +1,0 @@
-# Only the binary goes into the image (never .env, which holds the secret path).
-*
-!swingproxy-server

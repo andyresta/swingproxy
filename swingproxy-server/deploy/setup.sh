@@ -5,14 +5,12 @@
 #   sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-saya   # path rahasia sendiri
 #   sudo bash deploy/setup.sh vpn.domainanda.com --no-key             # tanpa kunci, cukup URL + path
 #
-# Dijalankan dari folder swingproxy-server hasil git clone, atau dari folder
-# build/docker (deploy/package.sh / paket rilis swingproxy-server-docker-<arch>.tar.gz).
-# Memasang Docker bila belum ada, membuat image TANPA compile (git clone: binary
-# rilis CI diunduh sesuai versi di Cargo.toml; build/docker: binary di folder
-# itu), menjalankan container "swingproxy" (restart otomatis), mengatur nginx +
-# HTTPS untuk domain, lalu menampilkan link koneksi pertama. Aman dijalankan ulang.
-# Update: git clone -> git pull && sudo docker compose up -d --build;
-#         build/docker -> sudo swingproxy-update
+# Dijalankan sekali, dari folder swingproxy-server hasil git clone. Docker dan
+# Docker Compose harus sudah terpasang. Membuat image TANPA compile (Dockerfile
+# mengunduh binary rilis GitHub Actions sesuai versi di Cargo.toml), membuat
+# config, menjalankan container "swingproxy" (restart otomatis), mengatur nginx
+# + HTTPS untuk domain, lalu menampilkan link koneksi pertama. Aman dijalankan ulang.
+# Update berikutnya: git pull && sudo docker compose up -d --build
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,10 +18,13 @@ if [[ $EUID -ne 0 ]]; then
   echo "Jalankan dengan sudo: sudo bash deploy/setup.sh vpn.domainanda.com" >&2
   exit 1
 fi
-if [[ ! -f docker-compose.yml ]]; then
-  echo "Jalankan dari folder swingproxy-server hasil git clone, atau dari folder build/docker"  >&2
-  echo "(bash deploy/package.sh --release),"  >&2
-  echo "atau unduh swingproxy-server-docker-<arch>.tar.gz dari github.com/andyresta/swingproxy/releases." >&2
+if [[ ! -f docker-compose.yml || ! -f Dockerfile || ! -f Cargo.toml ]]; then
+  echo "Jalankan dari folder swingproxy-server hasil git clone:" >&2
+  echo "  git clone https://github.com/andyresta/swingproxy.git && cd swingproxy/swingproxy-server" >&2
+  exit 1
+fi
+if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+  echo "Docker dan Docker Compose (plugin 'docker compose') belum terpasang. Pasang dulu, lalu jalankan lagi." >&2
   exit 1
 fi
 DOMAIN=""
@@ -77,45 +78,21 @@ sp() { docker exec swingproxy swingproxy-server "$@"; }
 source deploy/common.sh
 
 # Versi lama yang memakai service systemd memakai port yang sama: lepas dulu.
+# Datanya (/etc/swingproxy, /var/lib/swingproxy) dibiarkan sebagai cadangan.
 if [[ -f /etc/systemd/system/swingproxy-server.service ]]; then
   say "Menghapus versi lama (service systemd)"
   systemctl disable --now swingproxy-server 2>/dev/null || true
-  rm -f /etc/systemd/system/swingproxy-server.service /usr/local/bin/swingproxy-server
+  rm -rf /etc/systemd/system/swingproxy-server.service /etc/systemd/system/swingproxy-server.service.d
+  rm -rf /usr/local/bin/swingproxy-server /usr/local/sbin/swingproxy-update /usr/local/share/swingproxy
   systemctl daemon-reload
+  echo "Data lama tetap ada di /etc/swingproxy (hapus sendiri kalau tidak perlu)."
 fi
 
-# ----------------------------------------------------------------- docker
-if ! command -v docker >/dev/null; then
-  say "Memasang Docker"
-  command -v curl >/dev/null || { apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null; }
-  curl -fsSL https://get.docker.com | sh
-fi
-if ! docker compose version >/dev/null 2>&1; then
-  say "Memasang Docker Compose"
-  apt-get update -qq
-  apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || apt-get install -y -qq docker-compose-v2 >/dev/null
-fi
+# ----------------------------------------------------------------- image
 systemctl enable --now docker >/dev/null 2>&1 || true
-
-unset_env COMPOSE_FILE   # setelan lama (build dari source), tidak dipakai lagi
-if [[ -f swingproxy-server ]]; then
-  # Binary yang sudah jadi di folder ini: image hanya membungkusnya.
-  VER=$(./swingproxy-server --version 2>/dev/null | awk '{print $2}') ||
-    { echo "Binary swingproxy-server di folder ini tidak bisa jalan di VPS ini (arsitektur lain?)." >&2; exit 1; }
-  set_env SWINGPROXY_VERSION "$VER"
-  say "Membuat image dari binary swingproxy-server $VER (tanpa compile)"
-  docker compose build
-elif [[ -f Cargo.toml && -f Dockerfile ]]; then
-  # git clone: Dockerfile mengunduh binary rilis CI untuk versi di Cargo.toml.
-  say "Membuat image dari binary rilis GitHub server-v$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n1) (tanpa compile)"
-  docker compose build
-else
-  say "Mengunduh image rilis (ghcr.io/andyresta/swingproxy-server:$(sed -n 's/^SWINGPROXY_VERSION=//p' .env 2>/dev/null | grep . || echo latest))"
-  if ! docker pull "ghcr.io/andyresta/swingproxy-server:$(sed -n 's/^SWINGPROXY_VERSION=//p' .env 2>/dev/null | grep . || echo latest)"; then
-    echo "Image belum bisa diunduh. Cek ada rilis server-v* dan package ghcr-nya publik." >&2
-    exit 1
-  fi
-fi
+unset_env COMPOSE_FILE   # setelan versi lama, tidak dipakai lagi
+say "Membuat image dari binary rilis GitHub server-v$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n1 | tr -d '\r') (tanpa compile)"
+docker compose build
 
 if ! docker compose run --rm --no-deps --entrypoint test swingproxy -f /etc/swingproxy/server.toml; then
   say "Membuat config"
@@ -130,12 +107,6 @@ if [[ $(docker inspect -f '{{.State.Running}}' swingproxy 2>/dev/null) != true ]
   echo "Container gagal jalan, lihat log di atas." >&2
   exit 1
 fi
-install -m 0755 deploy/update.sh /usr/local/sbin/swingproxy-update
-if [[ -f Cargo.toml && ! -f swingproxy-server ]]; then
-  UPDATE_HINT="cd $PWD && git pull && sudo docker compose up -d --build"
-else
-  UPDATE_HINT="sudo swingproxy-update"
-fi
 
 setup_nginx
 show_first_link
@@ -149,6 +120,6 @@ Perintah lain:
   Lihat log                 : sudo docker logs -f swingproxy
   Restart                   : sudo docker restart swingproxy
   Password portal admin     : sudo docker exec -it swingproxy swingproxy-server admin password
-  Update ke rilis terbaru   : $UPDATE_HINT
+  Update ke rilis terbaru   : cd $PWD && git pull && sudo docker compose up -d --build
   Uninstall                 : sudo bash deploy/uninstall.sh
 EOF

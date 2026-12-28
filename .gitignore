@@ -16,6 +16,3 @@ dist/
 .DS_Store
 Thumbs.db
 *.tgz
-
-# swingproxy-server deploy folders (deploy/package.sh, CI)
-swingproxy-server/build/
