@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Pasang SwingPRO server dengan Docker, sekali, dari folder swingproxy-server hasil git clone:
-#   sudo bash deploy/setup.sh vpn.domainanda.com
-#   sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-saya   # path rahasia sendiri
-#   sudo bash deploy/setup.sh vpn.domainanda.com --no-key             # tanpa kunci, cukup URL + path
+# Pasang SwingPRO server dengan Docker, sekali, dari folder swingproxy-server hasil git clone.
+# Setelan ada di file .env di folder ini (tidak masuk git):
+#   cp .env.example .env && nano .env        # isi SWINGPROXY_PUBLIC_URL, SWINGPROXY_PATH, ...
+#   sudo bash deploy/setup.sh
+# (Opsi lama masih bisa: setup.sh vpn.domainanda.com --path /jalur --no-key; nilainya ditulis ke .env.)
 #
 # Docker dan Docker Compose harus sudah terpasang. nginx (HTTPS + path rahasia)
 # diatur sendiri: skrip ini TIDAK menyentuh nginx, hanya mencetak blok
@@ -17,7 +18,7 @@ cd "$(dirname "$0")/.."
 say()  { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
 
 if [[ $EUID -ne 0 ]]; then
-  echo "Jalankan dengan sudo: sudo bash deploy/setup.sh vpn.domainanda.com" >&2
+  echo "Jalankan dengan sudo: sudo bash deploy/setup.sh" >&2
   exit 1
 fi
 if [[ ! -f docker-compose.yml || ! -f Dockerfile || ! -f Cargo.toml ]]; then
@@ -43,38 +44,64 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-DOMAIN="${DOMAIN#*://}"
-DOMAIN="${DOMAIN%%/*}"
-if [[ -z $DOMAIN ]]; then
-  echo "Pemakaian: sudo bash deploy/setup.sh vpn.domainanda.com   (domain dipakai untuk link koneksi)" >&2
-  exit 1
-fi
 
 set_env() {  # set_env NAME VALUE -> .env (dibaca docker compose)
   touch .env
-  chmod 600 .env
   sed -i "/^$1=/d" .env
   echo "$1=$2" >> .env
 }
 unset_env() { [[ -f .env ]] && sed -i "/^$1=/d" .env || true; }
+get_env() {  # nilai NAME dari .env (tanpa kutip, tanpa spasi di ujung)
+  [[ -f .env ]] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | tail -n1 | tr -d '\r' \
+    | sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 
-# Path rahasia sendiri: simpan di .env (dibaca docker compose).
-if [[ -n $CUSTOM_PATH ]]; then
-  [[ $CUSTOM_PATH == /* ]] || CUSTOM_PATH="/$CUSTOM_PATH"
-  if [[ ! $CUSTOM_PATH =~ ^/[A-Za-z0-9._~/-]+$ || $CUSTOM_PATH == *//* ]]; then
-    echo "Path tidak valid: $CUSTOM_PATH (hanya huruf, angka, - . _ ~ /)" >&2
+if [[ ! -f .env && -z $DOMAIN ]]; then
+  echo "Belum ada file .env. Buat dari contoh, isi, lalu jalankan lagi:" >&2
+  echo "  cp .env.example .env && nano .env" >&2
+  exit 1
+fi
+touch .env
+chmod 600 .env   # berisi path rahasia
+
+# Opsi di baris perintah ditulis ke .env, supaya .env tetap satu-satunya sumber setelan.
+if [[ -n $DOMAIN ]]; then
+  DOMAIN="${DOMAIN#*://}"
+  set_env SWINGPROXY_PUBLIC_URL "https://${DOMAIN%%/*}"
+fi
+[[ -n $CUSTOM_PATH ]] && set_env SWINGPROXY_PATH "$CUSTOM_PATH"
+[[ $NO_KEY == 1 ]] && set_env SWINGPROXY_AUTH path
+
+PUBLIC_URL=$(get_env SWINGPROXY_PUBLIC_URL)
+PUBLIC_URL="${PUBLIC_URL%/}"
+if [[ -z $PUBLIC_URL || $PUBLIC_URL == *domainanda.com* ]]; then
+  echo "Isi SWINGPROXY_PUBLIC_URL di .env dengan alamat server Anda, contoh: SWINGPROXY_PUBLIC_URL=https://vpn.domain.com" >&2
+  exit 1
+fi
+[[ $PUBLIC_URL == *://* ]] || PUBLIC_URL="https://$PUBLIC_URL"
+DOMAIN="${PUBLIC_URL#*://}"
+DOMAIN="${DOMAIN%%/*}"
+
+SECRET_PATH=$(get_env SWINGPROXY_PATH)
+if [[ -n $SECRET_PATH ]]; then
+  [[ $SECRET_PATH == /* ]] || SECRET_PATH="/$SECRET_PATH"
+  if [[ ! $SECRET_PATH =~ ^/[A-Za-z0-9._~/-]+$ || $SECRET_PATH == *//* ]]; then
+    echo "SWINGPROXY_PATH tidak valid: $SECRET_PATH (hanya huruf, angka, - . _ ~ /)" >&2
     exit 1
   fi
-  set_env SWINGPROXY_PATH "$CUSTOM_PATH"
-fi
-
-if [[ $NO_KEY == 1 ]]; then
-  set_env SWINGPROXY_AUTH path
-  if [[ -n $CUSTOM_PATH && ${#CUSTOM_PATH} -lt 13 ]]; then
-    echo "Tanpa kunci, path adalah password-nya: minimal 12 karakter setelah '/', misalnya /$(od -An -tx1 -N8 /dev/urandom | tr -dc 0-9a-f)" >&2
+  if [[ $SECRET_PATH == /jalur-rahasia-anda ]]; then
+    echo "Ganti SWINGPROXY_PATH di .env dengan path rahasia Anda sendiri (jangan pakai contoh)." >&2
     exit 1
   fi
 fi
+case "$(get_env SWINGPROXY_AUTH)" in
+  path|none|open)
+    if [[ -n $SECRET_PATH && ${#SECRET_PATH} -lt 13 ]]; then
+      echo "Tanpa kunci (SWINGPROXY_AUTH=path), path adalah password-nya: minimal 12 karakter setelah '/', misalnya /$(od -An -tx1 -N8 /dev/urandom | tr -dc 0-9a-f)" >&2
+      exit 1
+    fi ;;
+esac
 
 sp() { docker exec swingpro-server swingproxy-server "$@"; }
 
@@ -104,7 +131,7 @@ docker compose build
 
 if ! docker compose run --rm --no-deps --entrypoint test swingpro-server -f /etc/swingproxy/server.toml; then
   say "Membuat config"
-  docker compose run --rm --no-deps swingpro-server init --public-url "https://$DOMAIN" --listen 127.0.0.1:9443 >/dev/null
+  docker compose run --rm --no-deps swingpro-server init --public-url "$PUBLIC_URL" --listen 127.0.0.1:9443 >/dev/null
 fi
 
 say "Menjalankan container"

@@ -13,14 +13,26 @@ VPS tidak meng-compile apa pun: `docker compose build` hanya **mengunduh binary 
 Actions** (`server-v<versi>`, versi = `version` di `Cargo.toml` checkout ini), mengecek checksum
 SHA-256 dan versinya, lalu membungkusnya dalam image `debian:bookworm-slim` (lihat `Dockerfile`).
 
-1. Di VPS:
+1. Di VPS, ambil kode dan buat file setelan `.env` dari contohnya:
    ```bash
    git clone https://github.com/andyresta/swingproxy.git
    cd swingproxy/swingproxy-server
-   sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-rahasia-saya
+   cp .env.example .env
+   nano .env
    ```
-   Domain hanya dipakai untuk menulis link koneksi. Tanpa `--path`, path rahasia dibuat acak.
-2. `setup.sh` mencetak **blok nginx** untuk path itu. Tempel ke dalam blok HTTPS domain Anda, lalu
+   Isi minimal:
+   ```
+   SWINGPROXY_PUBLIC_URL=https://vpn.domainanda.com
+   SWINGPROXY_PATH=/jalur-rahasia-saya
+   ```
+   `SWINGPROXY_PUBLIC_URL` hanya dipakai untuk menulis link koneksi. `SWINGPROXY_PATH` kosong = path
+   acak. Setelan lain (`SWINGPROXY_AUTH`, `SWINGPROXY_APPROVAL`, `SWINGPROXY_VERSION`) dijelaskan di
+   `.env.example`. File `.env` tidak masuk git, jadi `git pull` tidak menyentuhnya.
+2. Jalankan sekali:
+   ```bash
+   sudo bash deploy/setup.sh
+   ```
+3. `setup.sh` mencetak **blok nginx** untuk path itu. Tempel ke dalam blok HTTPS domain Anda, lalu
    `sudo nginx -t && sudo systemctl reload nginx`. Bentuknya:
    ```nginx
    server {
@@ -45,15 +57,15 @@ SHA-256 dan versinya, lalu membungkusnya dalam image `debian:bookworm-slim` (lih
    timeout panjang, dan `proxy_pass` **tanpa** path di belakangnya (path tidak dipotong). Blok ini
    bisa dicetak lagi kapan saja: `sudo docker exec swingpro-server swingproxy-server nginx`.
    Kalau nginx di depan memakai Cloudflare proxy, header `CF-Connecting-IP` dipakai untuk IP asli.
-3. Salin **LINK KONEKSI** yang tampil di akhir, lalu tempel di aplikasi SwingPRO (ikon roda gigi).
-4. Set password portal admin (lihat "Portal admin" di bawah):
+4. Salin **LINK KONEKSI** yang tampil di akhir, lalu tempel di aplikasi SwingPRO (ikon roda gigi).
+5. Set password portal admin (lihat "Portal admin" di bawah):
    ```bash
    sudo docker exec -it swingpro-server swingproxy-server admin password
    ```
 
 `setup.sh` hanya perlu sekali. Isinya:
 - membuat image `swingproxy-server:local` (`docker compose build`, binary rilis CI);
-- menyimpan `--path` / `--no-key` di `.env` (izin 600, tidak masuk git);
+- membaca setelan dari `.env` (dan mengunci izinnya ke 600);
 - membuat `server.toml` kalau belum ada;
 - menjalankan container `swingpro-server` lewat `docker-compose.yml`:
   - restart otomatis, termasuk setelah VPS reboot;
@@ -148,13 +160,8 @@ tetap ditolak.
 
 ## Path rahasia sendiri
 
-Secara default path dibuat acak. Untuk memakai path pilihan sendiri (huruf, angka, `- . _ ~ /`):
-
-```bash
-sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-rahasia-saya
-```
-
-Atau isi file `.env` di folder `swingproxy-server`, lalu terapkan dengan `sudo docker compose up -d`:
+Path diatur di `.env` (huruf, angka, `- . _ ~ /`; kosong = acak), lalu terapkan dengan
+`sudo docker compose up -d`:
 
 ```
 SWINGPROXY_PATH=/jalur-rahasia-saya
@@ -181,11 +188,7 @@ Kuncinya tetap sama.
 Kalau tidak ingin repot dengan kunci per perangkat, server bisa menerima siapa saja yang tahu path
 rahasianya:
 
-```bash
-sudo bash deploy/setup.sh vpn.domainanda.com --no-key --path /jalur-rahasia-saya-2026
-```
-
-Atau isi `.env`, lalu `sudo docker compose up -d`:
+Isi `.env`, lalu `sudo docker compose up -d` (atau `sudo bash deploy/setup.sh` saat pertama kali):
 
 ```
 SWINGPROXY_AUTH=path
