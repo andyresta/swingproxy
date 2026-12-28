@@ -396,6 +396,11 @@ Encrypted ClientHello**.
   segmen TCP ke aplikasi kini mengikuti MSS yang diminta aplikasi itu (dulu mengikuti MTU TUN 65535,
   sehingga paket besar dibuang di adapter virtual 1500 byte). Jalur **Mix** dihapus: tinggal VPN
   dan Jumper; pengaturan lama "mix" otomatis menjadi VPN.
+- ✅ 0.2.9: izin perangkat dari server (swingproxy-server 0.2.0). Aplikasi mengirim nama komputer,
+  OS, versi dan ID mesin (hash, bukan ID aslinya). PC baru menunggu admin mengizinkannya di portal
+  server; selama itu status menampilkan "menunggu izin admin server untuk PC ini" dan aplikasi
+  mencoba lagi tiap 5 detik, lalu tersambung sendiri begitu diizinkan. PC yang dinonaktifkan admin
+  diputus dan ditolak.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode

@@ -21,7 +21,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use swingproxy_protocol::ws::{spawn_mux, ws_config};
-use swingproxy_protocol::{Addr, Counters, Mux, MuxStream, PROTOCOL_VERSION, Role, UdpSession, VERSION_HEADER};
+use swingproxy_protocol::{
+    APPROVAL_HEADER, Addr, CLIENT_VERSION_HEADER, Counters, DEVICE_ID_HEADER, DEVICE_NAME_HEADER, DEVICE_OS_HEADER, Mux, MuxStream,
+    PROTOCOL_VERSION, Role, UdpSession, VERSION_HEADER,
+};
 use tokio::sync::Mutex;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite;
@@ -191,10 +194,35 @@ pub fn is_rejected(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|inner| inner.is::<Rejected>())
 }
 
-/// `e` again, for another caller; stays recognisable to [`is_rejected`].
+/// The server knows this computer but its admin has not allowed it yet.
+/// Not fatal: the client keeps asking until the admin allows it.
+#[derive(Debug)]
+pub struct AwaitingApproval;
+
+impl std::fmt::Display for AwaitingApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "menunggu izin admin server untuk PC ini ({}): minta admin mengizinkannya di portal server", crate::device::name())
+    }
+}
+
+impl std::error::Error for AwaitingApproval {}
+
+/// Whether `e` means this computer waits for the admin (see [`AwaitingApproval`]).
+pub fn is_awaiting_approval(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<AwaitingApproval>())
+}
+
+/// `e` again, for another caller; stays recognisable to [`is_rejected`] and
+/// [`is_awaiting_approval`].
 fn copy_error(e: &io::Error) -> io::Error {
     let msg = e.to_string();
-    if is_rejected(e) { io::Error::new(e.kind(), Rejected(msg)) } else { io::Error::new(e.kind(), msg) }
+    if is_rejected(e) {
+        io::Error::new(e.kind(), Rejected(msg))
+    } else if is_awaiting_approval(e) {
+        io::Error::new(e.kind(), AwaitingApproval)
+    } else {
+        io::Error::new(e.kind(), msg)
+    }
 }
 
 /// The server did not accept our ECH key (it rotated its keys).
@@ -224,10 +252,12 @@ fn ws_error(e: tungstenite::Error) -> io::Error {
     match e {
         tungstenite::Error::Http(resp) => {
             let code = resp.status().as_u16();
+            let pending = resp.headers().get(APPROVAL_HEADER).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"pending"));
             match code {
+                403 if pending => io::Error::new(io::ErrorKind::PermissionDenied, AwaitingApproval),
                 404 => io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    Rejected("server menolak koneksi (HTTP 404): alamat/path salah, kunci salah, atau perangkat sudah dicabut".into()),
+                    Rejected("server menolak koneksi (HTTP 404): alamat/path salah, kunci salah, atau PC ini dinonaktifkan/dicabut admin server".into()),
                 ),
                 426 => io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -600,7 +630,8 @@ impl Tunnel {
                 Some((addr, r)) = running.next() => match r {
                     // Dropping `running` cancels the other attempts.
                     Ok((m, hidden)) => return Ok((m, addr, hidden)),
-                    Err(e) if is_rejected(&e) => return Err(e),
+                    // The server answered: another address would say the same.
+                    Err(e) if is_rejected(&e) || is_awaiting_approval(&e) => return Err(e),
                     Err(e) => {
                         tracing::info!(%addr, "alamat server gagal: {e}");
                         last = e;
@@ -647,7 +678,7 @@ impl Tunnel {
                 self.ech_retry.lock().unwrap().reset();
                 return Ok((m, true));
             }
-            Err(e) if is_rejected(&e) => return Err(e),
+            Err(e) if is_rejected(&e) || is_awaiting_approval(&e) => return Err(e),
             Err(e) => tracing::warn!(
                 "koneksi dengan ECH gagal setelah {:.1} dtk ({e}), mencoba tanpa ECH (nama domain terlihat oleh jaringan)",
                 t.elapsed().as_secs_f32()
@@ -698,6 +729,14 @@ impl Tunnel {
         }
         h.insert(VERSION_HEADER, HeaderValue::from(PROTOCOL_VERSION));
         h.insert("user-agent", HeaderValue::from_static(USER_AGENT));
+        // Who this computer is, so the server admin can allow it (see device.rs).
+        h.insert(DEVICE_ID_HEADER, HeaderValue::from_static(crate::device::id()));
+        for (k, v) in [(DEVICE_NAME_HEADER, crate::device::name()), (DEVICE_OS_HEADER, crate::device::os())] {
+            if let Ok(v) = HeaderValue::from_str(&v) {
+                h.insert(k, v);
+            }
+        }
+        h.insert(CLIENT_VERSION_HEADER, HeaderValue::from_static(env!("CARGO_PKG_VERSION")));
         Ok(req)
     }
 
@@ -844,6 +883,24 @@ mod tests {
         assert!(is_rejected(&c));
         assert_eq!((c.kind(), c.to_string()), (no.kind(), no.to_string()));
         assert!(!is_rejected(&copy_error(&io::Error::other("putus"))));
+    }
+
+    #[test]
+    fn server_says_wait_for_the_admin() {
+        let resp = |code: u16, pending: bool| {
+            let mut b = tungstenite::http::Response::builder().status(code);
+            if pending {
+                b = b.header(APPROVAL_HEADER, "pending");
+            }
+            ws_error(tungstenite::Error::Http(Box::new(b.body(None).unwrap())))
+        };
+        let e = resp(403, true);
+        assert!(is_awaiting_approval(&e) && !is_rejected(&e), "{e}");
+        assert!(e.to_string().contains("menunggu izin admin"), "{e}");
+        assert!(is_awaiting_approval(&copy_error(&e)), "survives copying");
+        let e = resp(403, false);
+        assert!(!is_awaiting_approval(&e), "a plain 403 is something else");
+        assert!(is_rejected(&resp(404, false)));
     }
 
     /// Streams opened while the server is unreachable share one attempt.

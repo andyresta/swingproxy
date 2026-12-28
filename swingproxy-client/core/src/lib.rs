@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod console;
+pub mod device;
 pub mod direct;
 pub mod dns;
 #[cfg(target_os = "macos")]
