@@ -5,12 +5,14 @@
 #   sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-saya   # path rahasia sendiri
 #   sudo bash deploy/setup.sh vpn.domainanda.com --no-key             # tanpa kunci, cukup URL + path
 #
-# Dijalankan dari folder build/docker (deploy/package.sh, atau paket rilis
-# swingproxy-server-docker-<arch>.tar.gz). Memasang Docker bila belum ada,
-# membuat image dari binary swingproxy-server di folder itu (tanpa compile;
-# tanpa binary: image rilis dari ghcr.io), menjalankan container "swingproxy"
-# (restart otomatis), mengatur nginx + HTTPS untuk domain, lalu menampilkan
-# link koneksi pertama. Aman dijalankan ulang. Update berikutnya: sudo swingproxy-update
+# Dijalankan dari folder swingproxy-server hasil git clone, atau dari folder
+# build/docker (deploy/package.sh / paket rilis swingproxy-server-docker-<arch>.tar.gz).
+# Memasang Docker bila belum ada, membuat image TANPA compile (git clone: binary
+# rilis CI diunduh sesuai versi di Cargo.toml; build/docker: binary di folder
+# itu), menjalankan container "swingproxy" (restart otomatis), mengatur nginx +
+# HTTPS untuk domain, lalu menampilkan link koneksi pertama. Aman dijalankan ulang.
+# Update: git clone -> git pull && sudo docker compose up -d --build;
+#         build/docker -> sudo swingproxy-update
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,7 +21,8 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 if [[ ! -f docker-compose.yml ]]; then
-  echo "Jalankan dari folder build/docker: buat dengan 'bash deploy/package.sh --release',"  >&2
+  echo "Jalankan dari folder swingproxy-server hasil git clone, atau dari folder build/docker"  >&2
+  echo "(bash deploy/package.sh --release),"  >&2
   echo "atau unduh swingproxy-server-docker-<arch>.tar.gz dari github.com/andyresta/swingproxy/releases." >&2
   exit 1
 fi
@@ -102,6 +105,10 @@ if [[ -f swingproxy-server ]]; then
   set_env SWINGPROXY_VERSION "$VER"
   say "Membuat image dari binary swingproxy-server $VER (tanpa compile)"
   docker compose build
+elif [[ -f Cargo.toml && -f Dockerfile ]]; then
+  # git clone: Dockerfile mengunduh binary rilis CI untuk versi di Cargo.toml.
+  say "Membuat image dari binary rilis GitHub server-v$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n1) (tanpa compile)"
+  docker compose build
 else
   say "Mengunduh image rilis (ghcr.io/andyresta/swingproxy-server:$(sed -n 's/^SWINGPROXY_VERSION=//p' .env 2>/dev/null | grep . || echo latest))"
   if ! docker pull "ghcr.io/andyresta/swingproxy-server:$(sed -n 's/^SWINGPROXY_VERSION=//p' .env 2>/dev/null | grep . || echo latest)"; then
@@ -124,6 +131,11 @@ if [[ $(docker inspect -f '{{.State.Running}}' swingproxy 2>/dev/null) != true ]
   exit 1
 fi
 install -m 0755 deploy/update.sh /usr/local/sbin/swingproxy-update
+if [[ -f Cargo.toml && ! -f swingproxy-server ]]; then
+  UPDATE_HINT="cd $PWD && git pull && sudo docker compose up -d --build"
+else
+  UPDATE_HINT="sudo swingproxy-update"
+fi
 
 setup_nginx
 show_first_link
@@ -137,6 +149,6 @@ Perintah lain:
   Lihat log                 : sudo docker logs -f swingproxy
   Restart                   : sudo docker restart swingproxy
   Password portal admin     : sudo docker exec -it swingproxy swingproxy-server admin password
-  Update ke rilis terbaru   : sudo swingproxy-update
+  Update ke rilis terbaru   : $UPDATE_HINT
   Uninstall                 : sudo bash deploy/uninstall.sh
 EOF

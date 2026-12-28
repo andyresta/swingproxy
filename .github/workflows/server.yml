@@ -141,4 +141,14 @@ jobs:
               systemd, lalu `sudo bash deploy/install.sh vpn.domainanda.com`
             - image `ghcr.io/andyresta/swingproxy-server:${{ env.VERSION }}`
 
-            Server yang sudah terpasang (Docker maupun systemd): `sudo swingproxy-update`
+            Dari git clone: `cd swingproxy-server && git pull && sudo docker compose up -d --build`
+            (mengunduh binary rilis ini, tanpa compile).
+
+            Server yang sudah terpasang dari paket/ghcr (Docker maupun systemd): `sudo swingproxy-update`
+      # Cara git clone (docker compose up -d --build) memakai rilis yang baru dibuat.
+      - uses: actions/checkout@v4
+      - name: Uji Dockerfile git clone
+        working-directory: swingproxy-server
+        run: |
+          docker compose build
+          docker run --rm swingproxy-server:local --version | tee /dev/stderr | grep -qx "swingproxy-server $VERSION"

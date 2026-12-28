@@ -179,6 +179,9 @@ update_docker() {
   dir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CTR" 2>/dev/null) || dir=""
   [[ -n $dir && -f $dir/docker-compose.yml ]] ||
     die "Container $CTR tidak dibuat dari docker-compose.yml (folder tidak ditemukan). Jalankan ulang deploy/setup.sh."
+  if [[ -d $dir/.git || -d $dir/../.git ]] && [[ -f $dir/Cargo.toml ]]; then
+    die "Server ini dipasang dari git clone ($dir). Update di folder itu: git pull && sudo docker compose up -d --build (binary rilis CI diunduh, tanpa compile)."
+  fi
   grep -q "$IMAGE" "$dir/docker-compose.yml" ||
     die "$dir/docker-compose.yml masih versi lama (build dari source). Deploy ulang dari folder build/docker (deploy/setup.sh), lalu jalankan lagi."
   cd "$dir"
