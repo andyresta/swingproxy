@@ -1,0 +1,45 @@
+# Deploy dari git clone (tanpa compile):
+#   git clone https://github.com/andyresta/swingproxy.git && cd swingproxy/swingproxy-server
+#   sudo bash deploy/setup.sh vpn.domainanda.com     # pertama kali: nginx, HTTPS, config, link
+# Update:
+#   git pull && sudo docker compose up -d --build
+# `--build` hanya mengunduh binary rilis CI untuk versi di Cargo.toml (Dockerfile).
+services:
+  swingproxy:
+    build:
+      context: .
+      args:
+        # Kosong = versi di Cargo.toml. Isi di .env untuk memakai rilis lain.
+        SWINGPROXY_VERSION: ${SWINGPROXY_VERSION:-}
+    image: swingproxy-server:local
+    container_name: swingproxy
+    restart: unless-stopped
+    # Host network: the server listens on 127.0.0.1:9443 of the VPS itself,
+    # where nginx forwards the secret path. Nothing is exposed to the internet
+    # directly, and outgoing traffic (IPv4 + IPv6) needs no Docker NAT.
+    network_mode: host
+    volumes:
+      - data:/etc/swingproxy
+    environment:
+      RUST_LOG: info
+      # Path rahasia pilihan sendiri, contoh /jalur-rahasia-saya (huruf, angka, - . _ ~ /).
+      # Isi di file .env di folder ini: SWINGPROXY_PATH=/jalur-rahasia-saya
+      # Kosong = pakai path acak dari server.toml.
+      SWINGPROXY_PATH: ${SWINGPROXY_PATH:-}
+      # path = tanpa kunci: siapa pun yang tahu path bisa terhubung (path = password).
+      # key (default) = tiap perangkat punya kunci sendiri dari `device add`.
+      SWINGPROXY_AUTH: ${SWINGPROXY_AUTH:-}
+      # Alamat publik untuk link, contoh https://vpn.domain.com (kosong = dari server.toml).
+      SWINGPROXY_PUBLIC_URL: ${SWINGPROXY_PUBLIC_URL:-}
+      # off = komputer baru langsung boleh tersambung tanpa izin admin (default: wajib izin).
+      SWINGPROXY_APPROVAL: ${SWINGPROXY_APPROVAL:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  data:
+    name: swingproxy-data

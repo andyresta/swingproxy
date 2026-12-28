@@ -4,9 +4,39 @@ Server SwingProxy untuk VPS Linux (Ubuntu/Debian). Normalnya server berjalan **d
 sudah ada** di port 443. nginx tetap melayani situs-situs Anda seperti biasa; hanya satu path rahasia
 yang diteruskan ke server ini.
 
+## Cara termudah: git clone + Docker
+
+VPS tidak meng-compile apa pun. `docker compose up -d --build` di folder ini hanya **mengunduh binary
+rilis GitHub Actions** (`server-v<versi>`, versi = `version` di `Cargo.toml` checkout ini), mengecek
+checksum SHA-256-nya, lalu membungkusnya dalam image `debian:bookworm-slim` (lihat `Dockerfile`).
+
+Pertama kali (nginx, HTTPS, config dan link pertama diatur sekalian):
+
+```bash
+git clone https://github.com/andyresta/swingproxy.git
+cd swingproxy/swingproxy-server
+sudo bash deploy/setup.sh vpn.domainanda.com
+sudo docker exec -it swingproxy swingproxy-server admin password
+```
+
+Update, setiap ada rilis server baru:
+
+```bash
+cd swingproxy/swingproxy-server
+git pull
+sudo docker compose up -d --build
+```
+
+Kalau `git pull` membawa versi yang rilisnya belum selesai dibangun CI, build berhenti dengan pesan
+"Rilis server-vX belum ada" dan container lama tetap jalan. Tunggu rilisnya, lalu jalankan lagi.
+Memakai versi tertentu: tulis `SWINGPROXY_VERSION=0.2.0` di `.env`, lalu `sudo docker compose up -d --build`.
+
+Data (config, kunci, password admin, izin komputer) ada di volume `swingproxy-data`, jadi aman saat
+container dibuat ulang. File `.env` (path rahasia) tidak masuk git.
+
 ## Binary siap pakai: folder build/
 
-VPS tidak meng-compile apa pun. Binary `swingproxy-server` (Linux statis) dibuat sekali oleh GitHub
+Tanpa git di VPS. Binary `swingproxy-server` (Linux statis) dibuat sekali oleh GitHub
 Actions (atau di PC Linux), lalu disusun menjadi dua folder siap kirim:
 
 ```
@@ -343,7 +373,9 @@ src/
   portal.html    tampilan portal
   relay.rs       sambungkan ke internet (TCP/UDP), blokir alamat privat
   devices.rs     kunci per perangkat (hash SHA-256)
-deploy/docker/   Dockerfile (hanya membungkus binary jadi) + docker-compose.yml
+Dockerfile       image dari git clone: unduh binary rilis CI (versi Cargo.toml), tanpa compile
+docker-compose.yml  container swingproxy dari git clone (docker compose up -d --build)
+deploy/docker/   Dockerfile untuk folder build/docker (membungkus binary di folder itu) + docker-compose.yml
 deploy/          package.sh (menyusun build/docker + build/service), setup.sh (Docker), uninstall.sh, install.sh (systemd), update.sh (swingproxy-update: Docker/systemd, dari rilis GitHub), common.sh, nginx_include.awk
 ```
 

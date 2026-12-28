@@ -1,0 +1,4 @@
+# The image is built from a ready-made release binary: only the version is read
+# from the checkout (never .env, which holds the secret path).
+*
+!Cargo.toml
