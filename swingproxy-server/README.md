@@ -4,44 +4,67 @@ Server SwingProxy untuk VPS Linux (Ubuntu/Debian). Normalnya server berjalan **d
 sudah ada** di port 443. nginx tetap melayani situs-situs Anda seperti biasa; hanya satu path rahasia
 yang diteruskan ke server ini.
 
-## Pasang (git clone + Docker)
+## Pasang (git clone + Docker, nginx manual)
 
-Syarat: VPS Linux dengan **Docker dan Docker Compose** (`docker compose`) sudah terpasang, nginx di
-port 443, dan git. VPS tidak meng-compile apa pun: `docker compose build` hanya **mengunduh binary
-rilis GitHub Actions** (`server-v<versi>`, versi = `version` di `Cargo.toml` checkout ini), mengecek
-checksum SHA-256 dan versinya, lalu membungkusnya dalam image `debian:bookworm-slim` (lihat `Dockerfile`).
+Syarat di VPS: **Docker dan Docker Compose** (`docker compose`), git, dan **nginx dengan HTTPS untuk
+domain Anda yang Anda atur sendiri**. Skrip di repo ini tidak menyentuh nginx sama sekali.
 
-1. Di pengaturan DNS domain Anda, buat **A record** `vpn` yang mengarah ke IP VPS.
-   Kalau DNS-nya di Cloudflare, pilih **DNS only** (awan abu-abu).
-2. Di VPS:
+VPS tidak meng-compile apa pun: `docker compose build` hanya **mengunduh binary rilis GitHub
+Actions** (`server-v<versi>`, versi = `version` di `Cargo.toml` checkout ini), mengecek checksum
+SHA-256 dan versinya, lalu membungkusnya dalam image `debian:bookworm-slim` (lihat `Dockerfile`).
+
+1. Di VPS:
    ```bash
    git clone https://github.com/andyresta/swingproxy.git
    cd swingproxy/swingproxy-server
-   sudo bash deploy/setup.sh vpn.domainanda.com
+   sudo bash deploy/setup.sh vpn.domainanda.com --path /jalur-rahasia-saya
    ```
-3. Di akhir proses muncul **LINK KONEKSI**. Salin, lalu tempel di aplikasi SwingPRO (ikon roda gigi).
+   Domain hanya dipakai untuk menulis link koneksi. Tanpa `--path`, path rahasia dibuat acak.
+2. `setup.sh` mencetak **blok nginx** untuk path itu. Tempel ke dalam blok HTTPS domain Anda, lalu
+   `sudo nginx -t && sudo systemctl reload nginx`. Bentuknya:
+   ```nginx
+   server {
+       listen 443 ssl;
+       server_name vpn.domainanda.com;
+       # ... sertifikat dan situs Anda yang sudah ada ...
+
+       location = /jalur-rahasia-saya {
+           proxy_pass http://127.0.0.1:9443;
+           proxy_http_version 1.1;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection "upgrade";
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_read_timeout 1h;
+           proxy_send_timeout 1h;
+           proxy_buffering off;
+       }
+   }
+   ```
+   Yang penting: `location =` (persis path itu), header `Upgrade`/`Connection` untuk WebSocket,
+   timeout panjang, dan `proxy_pass` **tanpa** path di belakangnya (path tidak dipotong). Blok ini
+   bisa dicetak lagi kapan saja: `sudo docker exec swingpro-server swingproxy-server nginx`.
+   Kalau nginx di depan memakai Cloudflare proxy, header `CF-Connecting-IP` dipakai untuk IP asli.
+3. Salin **LINK KONEKSI** yang tampil di akhir, lalu tempel di aplikasi SwingPRO (ikon roda gigi).
 4. Set password portal admin (lihat "Portal admin" di bawah):
    ```bash
-   sudo docker exec -it swingproxy swingproxy-server admin password
+   sudo docker exec -it swingpro-server swingproxy-server admin password
    ```
 
 `setup.sh` hanya perlu sekali. Isinya:
 - membuat image `swingproxy-server:local` (`docker compose build`, binary rilis CI);
+- menyimpan `--path` / `--no-key` di `.env` (izin 600, tidak masuk git);
 - membuat `server.toml` kalau belum ada;
-- menjalankan container `swingproxy` lewat `docker-compose.yml`:
+- menjalankan container `swingpro-server` lewat `docker-compose.yml`:
   - restart otomatis, termasuk setelah VPS reboot;
-  - `network_mode: host`, mendengarkan di `127.0.0.1:9443`, jadi tidak terbuka langsung ke internet;
+  - `network_mode: host`, mendengarkan di `127.0.0.1:9443`, jadi hanya nginx di VPS itu yang bisa
+    mencapainya, tidak terbuka langsung ke internet;
   - user non-root, filesystem read-only, tanpa capability Linux;
   - config, kunci perangkat, password admin dan izin komputer disimpan di volume `swingproxy-data`;
-- membuat sertifikat HTTPS Let's Encrypt untuk domain lewat certbot kalau belum ada (certbot mungkin
-  menanyakan email Anda);
-- menambahkan `include snippets/swingproxy.conf;` ke server block 443 domain itu di nginx. File
-  aslinya dicadangkan dulu di `/var/backups/swingproxy/`, dan perubahan dibatalkan otomatis kalau
-  `nginx -t` gagal. Situs lain di nginx tidak diubah;
-- membuat link untuk perangkat pertama.
+- mencetak blok nginx dan link untuk perangkat pertama.
 
 Kalau di VPS masih ada versi lama yang dipasang sebagai service systemd, `setup.sh` menghentikan dan
-menghapus service itu dulu. Datanya di `/etc/swingproxy` dibiarkan sebagai cadangan.
+menghapus service itu dulu (port 9443 sama). Datanya di `/etc/swingproxy` dibiarkan sebagai cadangan.
 
 ## Update
 
@@ -92,7 +115,7 @@ Bagi orang lain, alamat itu tetap halaman `404 Not Found` nginx biasa.
 
 1. Set password admin sekali (minimal 10 karakter; disimpan sebagai hash Argon2 di `admin.toml`):
    ```bash
-   sudo docker exec -it swingproxy swingproxy-server admin password
+   sudo docker exec -it swingpro-server swingproxy-server admin password
    ```
 2. Di browser, buat cookie `swingpro` bernilai `administrator` untuk domain itu. Contohnya buka path
    rahasia, tekan F12 → Console, lalu ketik `document.cookie="swingpro=administrator; path=/"` dan
@@ -139,9 +162,6 @@ SWINGPROXY_PATH=/jalur-rahasia-saya
 
 Variabel lingkungan ini mengalahkan isi `server.toml`.
 
-Kalau memakai Docker panel lain (misalnya poinhost), cukup tambahkan environment `SWINGPROXY_PATH`
-ke container `swingproxy`.
-
 Link di client bisa diketik manual dengan pola ini:
 
 ```
@@ -151,7 +171,7 @@ https://KUNCI@vpn.domainanda.com/jalur-rahasia-saya
 
 KUNCI tetap dibuat oleh server (`device add`), karena server hanya menyimpan hash-nya.
 Kalau path diganti:
-- aturan proxy di nginx/poinhost ikut diganti;
+- `location =` di nginx ikut diganti;
 - link di client ikut diganti: `https://KUNCI@vpn.domainanda.com/jalur-rahasia-saya`.
 
 Kuncinya tetap sama.
@@ -165,7 +185,7 @@ rahasianya:
 sudo bash deploy/setup.sh vpn.domainanda.com --no-key --path /jalur-rahasia-saya-2026
 ```
 
-Atau isi `.env` (atau environment container di poinhost), lalu `sudo docker compose up -d`:
+Atau isi `.env`, lalu `sudo docker compose up -d`:
 
 ```
 SWINGPROXY_AUTH=path
@@ -173,44 +193,23 @@ SWINGPROXY_PATH=/jalur-rahasia-saya-2026
 ```
 
 Di client cukup isi `https://vpn.domainanda.com/jalur-rahasia-saya-2026`.
-`sudo docker exec swingproxy swingproxy-server link` mencetak link ini.
+`sudo docker exec swingpro-server swingproxy-server link` mencetak link ini.
 
 Yang perlu diingat:
 - **Path adalah password-nya.** Siapa pun yang tahu alamat + path bisa memakai VPS Anda sebagai VPN.
   Karena itu path minimal 12 karakter setelah `/`, dan server menolak jalan kalau lebih pendek.
 - Akses tidak bisa dicabut per perangkat. Kalau path bocor, ganti `SWINGPROXY_PATH`, terapkan,
-  lalu perbarui path di semua perangkat dan di aturan proxy nginx/poinhost.
+  lalu perbarui path di semua perangkat dan di `location` nginx.
 - Kembali ke mode kunci: hapus `SWINGPROXY_AUTH` (atau isi `key`).
-
-## Memakai poinhost untuk domain dan proxy
-
-Kalau domain dikelola poinhost, jalankan setup dengan `--poinhost`. nginx tidak disentuh sama sekali:
-
-```bash
-sudo bash deploy/setup.sh vpn.domainanda.com --poinhost --path /jalur-rahasia-saya
-```
-
-Di poinhost: **Website → domain → tab Proxy → tambah aturan**:
-
-| Isian | Nilai |
-|---|---|
-| Path | `/jalur-rahasia-saya` |
-| Target | `http://127.0.0.1:9443` |
-| WebSocket | aktif |
-| Strip path | mati |
-
-Aktifkan juga SSL untuk domain itu di poinhost. Vhost yang ditulis poinhost (berisi
-`# poinhost-managed`) dikenali otomatis, jadi `setup.sh` tidak mengubahnya meski `--poinhost` lupa
-ditambahkan.
 
 ## Uninstall
 
 ```bash
-sudo bash deploy/uninstall.sh                             # hapus container, image, data, setelan nginx
-sudo bash deploy/uninstall.sh --purge vpn.domainanda.com  # + situs nginx dan sertifikat buatan setup.sh
+sudo bash deploy/uninstall.sh      # hapus container, image, dan data (volume swingproxy-data)
 ```
 
-Docker, folder git clone, dan situs nginx lain tidak disentuh. Semua link lama langsung tidak berlaku.
+nginx, Docker, dan folder git clone tidak disentuh: hapus sendiri blok `location` SwingPRO di nginx,
+lalu `sudo nginx -t && sudo systemctl reload nginx`. Semua link lama langsung tidak berlaku.
 
 ## Perangkat lain
 
@@ -218,9 +217,9 @@ Setiap perangkat sebaiknya punya link sendiri, supaya kalau satu laptop hilang, 
 itu yang dicabut:
 
 ```bash
-sudo docker exec swingproxy swingproxy-server device add macbook --link-only   # cetak link baru
-sudo docker exec swingproxy swingproxy-server device list
-sudo docker exec swingproxy swingproxy-server device remove macbook            # cabut
+sudo docker exec swingpro-server swingproxy-server device add macbook --link-only   # cetak link baru
+sudo docker exec swingpro-server swingproxy-server device list
+sudo docker exec swingpro-server swingproxy-server device remove macbook            # cabut
 ```
 
 Link hanya ditampilkan sekali, karena server hanya menyimpan hash kuncinya.
@@ -228,8 +227,8 @@ Link hanya ditampilkan sekali, karena server hanya menyimpan hash kuncinya.
 ## Perintah berguna
 
 ```bash
-sudo docker logs -f swingproxy        # log (siapa terhubung, berapa MB)
-sudo docker restart swingproxy
+sudo docker logs -f swingpro-server        # log (siapa terhubung, berapa MB)
+sudo docker restart swingpro-server
 ```
 
 Cek dari luar: membuka `https://vpn.domainanda.com/<path>` di browser harus menampilkan `404 Not Found`.
@@ -238,7 +237,7 @@ Itu normal, karena tanpa kunci server memang berpura-pura tidak ada.
 ## Opsi di `server.toml`
 
 File ini ada di volume `swingproxy-data` (lokasinya di host: `sudo docker volume inspect swingproxy-data`).
-Setelah diubah: `sudo docker restart swingproxy`.
+Setelah diubah: `sudo docker restart swingpro-server`.
 
 | Opsi | Default | Arti |
 |---|---|---|
@@ -262,7 +261,7 @@ tls_key = "/etc/letsencrypt/live/vpn.domainanda.com/privkey.pem"
 Folder sertifikat perlu dipasang ke container (di `docker-compose.yml`, `volumes:` tambah
 `- /etc/letsencrypt:/etc/letsencrypt:ro`), user container (uid 10001) perlu izin membacanya, dan
 container harus di-restart setiap kali sertifikat diperpanjang
-(`certbot renew --deploy-hook "docker restart swingproxy"`).
+(`certbot renew --deploy-hook "docker restart swingpro-server"`).
 
 ## Jumper Cloud
 
@@ -292,7 +291,7 @@ src/
   devices.rs     kunci per perangkat (hash SHA-256)
 Dockerfile       image: unduh binary rilis CI (versi Cargo.toml) + cek checksum, tanpa compile
 docker-compose.yml  container swingproxy + volume swingproxy-data
-deploy/          setup.sh (pasang sekali: image, config, nginx, HTTPS, link), uninstall.sh, common.sh, nginx_include.awk
+deploy/          setup.sh (pasang sekali: image, config, container, cetak blok nginx + link), uninstall.sh
 ```
 
 Tes: `cargo test --workspace`.
