@@ -25,17 +25,20 @@ if command -v docker >/dev/null; then
   say "Menghapus container, data, dan image Docker"
   docker rm -f swingproxy >/dev/null 2>&1 && echo "container dihapus"
   docker volume rm swingproxy-data >/dev/null 2>&1 && echo "data (config + perangkat) dihapus"
-  docker image rm swingproxy-server:local >/dev/null 2>&1 && echo "image dihapus"
+  docker image rm swingproxy-server:local >/dev/null 2>&1 && echo "image build lokal dihapus"
+  imgs=$(docker image ls --format '{{.Repository}}:{{.Tag}}' ghcr.io/andyresta/swingproxy-server 2>/dev/null)
+  [[ -n $imgs ]] && docker image rm $imgs >/dev/null 2>&1 && echo "image rilis dihapus"
 fi
 
 say "Menghentikan service"
 systemctl disable --now swingproxy-server 2>/dev/null
 rm -f /etc/systemd/system/swingproxy-server.service
+rm -rf /etc/systemd/system/swingproxy-server.service.d /var/lib/swingproxy
 systemctl daemon-reload
 
 say "Menghapus binary, config, dan daftar perangkat"
-rm -f /usr/local/bin/swingproxy-server
-rm -rf /etc/swingproxy
+rm -f /usr/local/bin/swingproxy-server /usr/local/sbin/swingproxy-update
+rm -rf /etc/swingproxy /usr/local/share/swingproxy
 id swingproxy >/dev/null 2>&1 && userdel swingproxy
 
 if [[ -d /etc/nginx ]]; then

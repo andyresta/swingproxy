@@ -29,6 +29,10 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 ReadOnlyPaths=/etc/swingproxy
+# The server's own state (approvals.toml: allowed computers, traffic totals),
+# in /var/lib/swingproxy, owned by the service user.
+StateDirectory=swingproxy
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

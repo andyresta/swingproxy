@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "swingproxy-server"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "SwingProxy server: runs on your VPS, behind nginx (port 443) or on its own"
 license = "MIT"
@@ -12,6 +12,9 @@ license = "MIT"
 [dependencies]
 swingproxy-protocol = { path = "protocol" }
 anyhow = "1"
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
+rpassword = "7"
+serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
 hex = "0.4"

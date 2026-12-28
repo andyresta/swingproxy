@@ -33,6 +33,8 @@ const FULL_ATTEMPT: Duration = Duration::from_secs(25);
 /// With the TUN up and the tunnel down nothing works, so a reconnect gets
 /// only this long before we fall back to the normal network.
 const QUICK_RETRY: Duration = Duration::from_secs(6);
+/// While the server admin has not allowed this PC yet, ask again this often.
+const APPROVAL_RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
@@ -270,14 +272,29 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
     };
 
     // Without fallback the first connection must succeed (no silent direct traffic).
+    // Waiting for the server admin to allow this PC is not a failure: keep asking.
     if !cfg.fallback_direct {
-        tokio::select! {
-            _ = stop.cancelled() => return Ok(()),
-            r = up.connect() => {
-                r.context(match cfg.route {
-                    RouteMode::Vpn => "gagal terhubung ke server",
-                    RouteMode::Jumper => "gagal memakai jumper",
-                })?;
+        loop {
+            let r = tokio::select! {
+                _ = stop.cancelled() => return Ok(()),
+                r = up.connect() => r,
+            };
+            match r {
+                Err(e) if tunnel::is_awaiting_approval(&e) => {
+                    tracing::info!("{e}");
+                    status.set(Phase::Reconnecting(e.to_string()));
+                    tokio::select! {
+                        _ = stop.cancelled() => return Ok(()),
+                        _ = tokio::time::sleep(APPROVAL_RETRY) => {}
+                    }
+                }
+                r => {
+                    r.context(match cfg.route {
+                        RouteMode::Vpn => "gagal terhubung ke server",
+                        RouteMode::Jumper => "gagal memakai jumper",
+                    })?;
+                    break;
+                }
             }
         }
     }
@@ -385,7 +402,12 @@ async fn supervise(
                     e = tun_exited(tun) => { *tun = None; return Err(e) }
                     _ = tokio::time::sleep(backoff) => {}
                 }
-                backoff = (backoff * 2).min(if fallback { Duration::from_secs(15) } else { Duration::from_secs(30) });
+                backoff = if tunnel::is_awaiting_approval(&e) {
+                    // Ask again soon: the admin may allow this PC any moment.
+                    APPROVAL_RETRY
+                } else {
+                    (backoff * 2).min(if fallback { Duration::from_secs(15) } else { Duration::from_secs(30) })
+                };
             }
         }
     }
