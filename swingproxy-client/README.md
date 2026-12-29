@@ -46,7 +46,8 @@ Menutup jendela (X) tidak mematikan SwingPRO: jendelanya disembunyikan ke system
 (Windows: area notifikasi, macOS: menu bar, Linux: tray panel) dan koneksi tetap jalan.
 
 - Klik kiri ikon tray (Windows/Linux) membuka jendela lagi. Di macOS, ikonnya membuka menu.
-- Menu tray: **Buka SwingPRO**, **Sambungkan / Putuskan**, **Keluar**. Hanya **Keluar** yang
+- Menu tray: **Buka SwingPRO**, **Sambungkan / Putuskan**, **Keluar** (plus **Update tersedia**
+  saat ada versi baru). Hanya **Keluar** yang
   memutus VPN, mengembalikan setelan jaringan, lalu menutup aplikasi.
 - Warna ikon mengikuti status: ungu = terhubung, oranye = menghubungkan atau fallback ke jaringan
   biasa, merah = gagal, abu-abu = mati.
@@ -54,6 +55,26 @@ Menutup jendela (X) tidak mematikan SwingPRO: jendelanya disembunyikan ke system
   aplikasi kedua.
 - Mau menutup jendela = keluar seperti dulu? Matikan **Pengaturan → Aplikasi → Tetap jalan di tray
   saat ditutup**.
+
+### Pembaruan (sejak 0.3.0)
+
+SwingPRO memeriksa rilis baru di GitHub sekitar 20 detik setelah dibuka, lalu tiap 6 jam (atau
+lewat **Pengaturan → Aplikasi → Periksa pembaruan**). Kalau ada versi baru:
+
+- halaman utama menampilkan **"SwingPRO x.y.z tersedia"** dengan tombol **Update sekarang**,
+  **Lihat perubahan** dan **Nanti**; ikon tray mendapat titik hijau dan menunya berisi
+  **Update tersedia**.
+- **Windows**: *Update sekarang* mengunduh installer, memeriksa **tanda tangan digitalnya**, lalu
+  menjalankannya. Windows meminta izin (UAC, klik **Yes**). Installer berjalan tanpa pertanyaan,
+  menutup SwingPRO (VPN putus beberapa detik), memasang versi baru dan membuka SwingPRO lagi; kalau
+  tadi tersambung, langsung tersambung lagi.
+- **macOS / Linux**: tombolnya membuka halaman unduhan rilis.
+
+Installer hanya dijalankan kalau tanda tangannya cocok dengan kunci publik di aplikasi
+(`update-key.pub`). CI menandatangani setiap file rilis (`file.sig`, Ed25519) dengan kunci privat
+di secret GitHub `UPDATE_SIGNING_KEY`. Kunci dibuat sekali dengan
+`installer\make-update-key.ps1`; tanpa secret yang cocok, rilis tidak dibuat sama sekali.
+Versi 0.2.9 ke bawah belum punya fitur ini: update ke 0.3.0 sekali secara manual.
 
 Kalau WiFi kafe memakai halaman login (*captive portal*), login dulu baru hubungkan.
 
@@ -401,6 +422,9 @@ Encrypted ClientHello**.
   server; selama itu status menampilkan "menunggu izin admin server untuk PC ini" dan aplikasi
   mencoba lagi tiap 5 detik, lalu tersambung sendiri begitu diizinkan. PC yang dinonaktifkan admin
   diputus dan ditolak.
+- ✅ 0.3.0: **pembaruan dari aplikasi**. Banner + titik di ikon tray saat ada rilis baru; di
+  Windows satu klik *Update sekarang* (lalu izin UAC) mengunduh, memeriksa tanda tangan Ed25519 dan
+  memasang versi baru, lalu membuka SwingPRO lagi. macOS/Linux membuka halaman unduhan.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
@@ -416,6 +440,7 @@ core/src/
   macnet.rs    macOS: rute /1 ke utun, rute pengecualian, DNS (dynamic store), bersihkan sisa crash
   engine.rs    start/stop + status (dipakai GUI dan CLI)
   privilege.rs cek admin/root, relaunch sebagai Administrator (UAC / dialog password macOS / pkexec)
+  update.rs    cek rilis baru di GitHub, unduh installer, periksa tanda tangan Ed25519, jalankan (UAC)
   service/     protokol aplikasi <-> layanan; Windows: named pipe (server + klien)
   monitor/     monitor koneksi: aplikasi -> tujuan, data, jalur; Windows: PID -> program/layanan
   jumper/      jumper: node (PC ini jadi jumper, port 45445) dan pool (cek, bergiliran)

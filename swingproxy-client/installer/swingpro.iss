@@ -78,6 +78,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""S
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SwingPRO Jumper"" dir=in action=allow protocol=UDP localport=45445 program=""{app}\{#AppExe}"" profile=any"; Flags: runhidden waituntilterminated
 ; Start as the normal user: full VPN mode goes through the service.
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; Update started from SwingPRO itself (/SILENT /RELAUNCH=1 or =connect): open it again.
+Filename: "{app}\{#AppExe}"; Parameters: "{code:RelaunchParams}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
 [UninstallRun]
 ; Disconnects (restoring routes/DNS), stops and removes the service.
@@ -85,6 +87,21 @@ Filename: "{app}\{#SvcExe}"; Parameters: "uninstall"; Flags: runhidden waituntil
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SwingPRO Jumper"""; Flags: runhidden waituntilterminated; RunOnceId: "SwingPROFirewall"
 
 [Code]
+// SwingPRO's "Update sekarang" runs this installer with /SILENT /RELAUNCH=...
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') <> '0');
+end;
+
+// /RELAUNCH=connect: SwingPRO was connected, connect again.
+function RelaunchParams(Param: String): String;
+begin
+  if CompareText(ExpandConstant('{param:relaunch|0}'), 'connect') = 0 then
+    Result := '--autoconnect'
+  else
+    Result := '';
+end;
+
 // Stops a running SwingPRO before files are replaced or removed.
 // `Exe --quit` (0.2.7+) asks it to quit for real: it disconnects and restores
 // routes/DNS, then exits. Closing its window (taskkill without /F) only hides

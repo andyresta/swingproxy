@@ -93,9 +93,40 @@ jobs:
     needs: [windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: swingproxy-client/update-key.pub
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      # Tanda tangan Ed25519 untuk setiap file (file.sig, 64 byte): tombol
+      # "Update sekarang" di aplikasi hanya menjalankan installer yang cocok
+      # dengan swingproxy-client/update-key.pub.
+      - name: Sign release files
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            echo "::error::Secret UPDATE_SIGNING_KEY belum diisi (lihat swingproxy-client/installer/make-update-key.ps1)"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/update.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          # The secret must belong to the public key the app trusts.
+          openssl pkey -in "$key" -pubout -outform DER > "$RUNNER_TEMP/secret.pub.der"
+          openssl pkey -pubin -in swingproxy-client/update-key.pub -outform DER > "$RUNNER_TEMP/app.pub.der"
+          if ! cmp -s "$RUNNER_TEMP/secret.pub.der" "$RUNNER_TEMP/app.pub.der"; then
+            echo "::error::UPDATE_SIGNING_KEY tidak cocok dengan swingproxy-client/update-key.pub"
+            exit 1
+          fi
+          find artifacts -type f ! -name '*.sig' -print0 | while IFS= read -r -d '' f; do
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$f" -out "$f.sig"
+            openssl pkeyutl -verify -rawin -pubin -inkey swingproxy-client/update-key.pub -in "$f" -sigfile "$f.sig" >/dev/null
+            echo "signed: $f"
+          done
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

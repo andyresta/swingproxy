@@ -164,6 +164,26 @@ pub fn relaunch_elevated(extra_args: &[&str]) -> std::io::Result<()> {
 /// prompt). The caller should exit afterwards.
 #[cfg(windows)]
 pub fn relaunch_elevated(extra_args: &[&str]) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let params = extra_args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
+    run_elevated(&exe, &params)
+}
+
+/// Starts `exe` with administrator rights: Windows shows the UAC prompt.
+/// Returns once the program started (or the prompt was refused).
+#[cfg(windows)]
+pub fn run_elevated(exe: &std::path::Path, params: &str) -> std::io::Result<()> {
+    shell_execute("runas", exe.as_os_str(), Some(params)).map_err(|_| std::io::Error::other("Izin Administrator ditolak atau dibatalkan"))
+}
+
+/// Opens `url` in the default browser.
+#[cfg(windows)]
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    shell_execute("open", std::ffi::OsStr::new(url), None).map_err(|_| std::io::Error::other("browser tidak bisa dibuka"))
+}
+
+#[cfg(windows)]
+fn shell_execute(verb: &str, file: &std::ffi::OsStr, params: Option<&str>) -> Result<(), ()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -171,25 +191,20 @@ pub fn relaunch_elevated(extra_args: &[&str]) -> std::io::Result<()> {
     fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
         s.encode_wide().chain(std::iter::once(0)).collect()
     }
-    let exe = std::env::current_exe()?;
-    let params = extra_args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
-    let verb = wide(std::ffi::OsStr::new("runas"));
-    let file = wide(exe.as_os_str());
-    let params = wide(std::ffi::OsStr::new(&params));
+    let verb = wide(std::ffi::OsStr::new(verb));
+    let file = wide(file);
+    let params = params.map(|p| wide(std::ffi::OsStr::new(p)));
     let r = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
             file.as_ptr(),
-            params.as_ptr(),
+            params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
             std::ptr::null(),
             SW_SHOWNORMAL,
         )
     };
-    if (r as isize) <= 32 {
-        return Err(std::io::Error::other("Izin Administrator ditolak atau dibatalkan"));
-    }
-    Ok(())
+    if (r as isize) <= 32 { Err(()) } else { Ok(()) }
 }
 
 #[cfg(test)]

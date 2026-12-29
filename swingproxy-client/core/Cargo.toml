@@ -28,6 +28,8 @@ socket2 = { version = "0.6", features = ["all"] }
 # Jumper node: its own self-signed certificate for https:// (pinned by the PCs that use it)
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 sha2 = "0.10"
+# Update: Ed25519 signature of the downloaded installer (already used by rustls)
+ring = "0.17"
 
 [dev-dependencies]
 # tests/tun_close.rs: the TCP stack of full VPN mode, on an in-memory device

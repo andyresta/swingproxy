@@ -16,6 +16,8 @@ pub enum Cmd {
     Show,
     Toggle,
     Quit,
+    /// "Update tersedia" in the tray menu: open the window at the update banner.
+    Update,
 }
 
 /// Connection state as the tray shows it.
@@ -83,15 +85,42 @@ pub fn logo_rgba(n: u32, disc: [u8; 3]) -> Vec<u8> {
     rgba
 }
 
-fn tray_icon(look: Look) -> Option<Icon> {
+fn tray_icon(look: Look, badge: bool) -> Option<Icon> {
     const N: u32 = 32;
-    Icon::from_rgba(logo_rgba(N, look.disc()), N, N).ok()
+    let mut rgba = logo_rgba(N, look.disc());
+    if badge {
+        add_badge(&mut rgba, N);
+    }
+    Icon::from_rgba(rgba, N, N).ok()
+}
+
+/// A green dot with a white ring in the top right corner: an update is waiting.
+fn add_badge(rgba: &mut [u8], n: u32) {
+    let r = n as f32 * 0.22;
+    let (cx, cy) = (n as f32 - r - 0.5, r + 0.5);
+    for y in 0..n {
+        for x in 0..n {
+            let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            let px = if d <= r - 1.5 {
+                [22, 163, 74, 255]
+            } else if d <= r {
+                [255, 255, 255, 255]
+            } else {
+                continue;
+            };
+            let i = ((y * n + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&px);
+        }
+    }
 }
 
 pub struct Tray {
     icon: TrayIcon,
+    menu: Menu,
     toggle: MenuItem,
     shown: Option<(Look, bool)>,
+    /// "Update tersedia: x.y.z", at the top of the menu while a newer version is known.
+    update: Option<(String, MenuItem)>,
 }
 
 impl Tray {
@@ -118,6 +147,7 @@ impl Tray {
             "show" => s(Cmd::Show),
             "toggle" => s(Cmd::Toggle),
             "quit" => s(Cmd::Quit),
+            "update" => s(Cmd::Update),
             _ => {}
         })));
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
@@ -127,15 +157,15 @@ impl Tray {
         }));
 
         let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             .with_tooltip(Look::Off.tooltip())
-            .with_icon(tray_icon(Look::Off).ok_or("bad tray icon")?)
+            .with_icon(tray_icon(Look::Off, false).ok_or("bad tray icon")?)
             // Left click opens the window; the menu is on right click.
             // macOS menu bar items open their menu on any click.
             .with_menu_on_left_click(cfg!(target_os = "macos"))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Tray { icon, toggle, shown: None })
+        Ok(Tray { icon, menu, toggle, shown: None, update: None })
     }
 
     /// Reflect the connection state. Cheap when nothing changed.
@@ -145,9 +175,37 @@ impl Tray {
             return;
         }
         self.shown = Some((look, busy));
-        let _ = self.icon.set_icon(tray_icon(look));
-        let _ = self.icon.set_tooltip(Some(look.tooltip()));
+        self.refresh_icon(look);
         self.toggle.set_text(if busy { "Putuskan" } else { "Sambungkan" });
         self.toggle.set_enabled(!matches!(phase, Phase::Stopping));
+    }
+
+    fn refresh_icon(&self, look: Look) {
+        let _ = self.icon.set_icon(tray_icon(look, self.update.is_some()));
+        let tip = match &self.update {
+            Some((v, _)) => format!("{} · update {v} tersedia", look.tooltip()),
+            None => look.tooltip().to_string(),
+        };
+        let _ = self.icon.set_tooltip(Some(tip));
+    }
+
+    /// Shows (or removes) "Update tersedia" in the menu and a dot on the icon.
+    /// Cheap when nothing changed.
+    pub fn set_update(&mut self, version: Option<String>) {
+        if self.update.as_ref().map(|(v, _)| v) == version.as_ref() {
+            return;
+        }
+        if let Some((_, item)) = self.update.take() {
+            let _ = self.menu.remove(&item);
+        }
+        if let Some(v) = version {
+            let item = MenuItem::with_id("update", format!("Update tersedia: SwingPRO {v}"), true, None);
+            if self.menu.prepend(&item).is_ok() {
+                self.update = Some((v, item));
+            }
+        }
+        if let Some((look, _)) = self.shown {
+            self.refresh_icon(look);
+        }
     }
 }

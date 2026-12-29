@@ -13,6 +13,7 @@ mod macos;
 mod single;
 mod theme;
 mod tray;
+mod updater;
 mod widgets;
 
 use backend::Backend;
@@ -85,6 +86,11 @@ struct App {
     monitor: monitor_ui::MonitorWin,
     /// Jumper settings, and this PC as a jumper.
     jumpers: jumper_ui::JumperUi,
+    /// Newer SwingPRO releases: banner, download, installer.
+    updater: updater::Updater,
+    /// `--autoconnect` while the service is still starting (right after an
+    /// update installed it again): connect once it answers.
+    connect_when_service: Option<Instant>,
     /// macOS / Linux: answer of the password dialog (it runs on its own thread).
     #[cfg(unix)]
     elevating: Option<Receiver<Result<(), String>>>,
@@ -192,6 +198,8 @@ impl App {
             cmds,
             quitting: false,
             monitor: monitor_ui::MonitorWin::default(),
+            updater: updater::Updater::new(rt.clone()),
+            connect_when_service: None,
             jumpers: jumper_ui::JumperUi::new(rt),
             session_jumper_node: false,
             #[cfg(unix)]
@@ -200,9 +208,27 @@ impl App {
             await_helper: None,
         };
         if autoconnect && app.ready_to_connect().is_none() {
-            app.connect();
+            if cfg!(windows) && app.needs_admin() {
+                app.connect_when_service = Some(Instant::now());
+            } else {
+                app.connect();
+            }
         }
         app
+    }
+
+    /// See `connect_when_service`.
+    fn service_connect(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.connect_when_service else { return };
+        if self.service_ready() {
+            self.connect_when_service = None;
+            self.connect();
+        } else if since.elapsed() > Duration::from_secs(20) {
+            // No service: the banner offers "Jalankan sebagai Administrator".
+            self.connect_when_service = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
     }
 
     /// Copy the edited fields into the config, validate and save.
@@ -566,6 +592,8 @@ impl App {
             ui.add_space(10.0);
             self.admin_banner(ui, p);
         }
+        ui.add_space(10.0);
+        self.updater.banner(ui, p, busy);
     }
 
     fn info_card(&mut self, ui: &mut egui::Ui, p: &Pal, status: &swingproxy_core::Status, phase: &Phase, busy: bool) {
@@ -705,6 +733,8 @@ impl App {
                 }
                 ui.add_space(8.0);
                 self.appearance_choice(ui, p);
+                ui.add_space(8.0);
+                self.updater.settings_row(ui, p);
             });
 
             widgets::section_title(ui, p, "Log");
@@ -858,6 +888,11 @@ impl eframe::App for App {
             match cmd {
                 Cmd::Show => Self::show_window(ctx),
                 Cmd::Toggle => self.tray_toggle(ctx),
+                Cmd::Update => {
+                    self.page = Page::Home;
+                    self.updater.undismiss();
+                    Self::show_window(ctx);
+                }
                 Cmd::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -882,8 +917,11 @@ impl eframe::App for App {
         // This PC as a jumper: the other PCs go out the way this PC's own apps do.
         let on_vpn = phase == Phase::Connected && self.cfg.route == RouteMode::Vpn;
         self.jumpers.sync_via(&self.cfg, on_vpn);
+        self.service_connect(ctx);
+        self.updater.tick(ctx);
         if let Some(tray) = &mut self.tray {
             tray.update(&phase, busy);
+            tray.set_update(self.updater.available());
         }
         if busy {
             // Keep stats, state and the tray fresh while something is happening.
