@@ -31,6 +31,7 @@ use tray::{Cmd, Tray};
 
 const IPV6_HELP: &str = "Mode VPN penuh. Mati: aplikasi diarahkan ke IPv4. Hidup: aplikasi boleh memakai IPv6. Keduanya lewat server, tidak bocor.";
 const DNS_LEAK_HELP: &str = "Mode VPN penuh (Windows): DNS hanya lewat VPN. Matikan kalau aplikasi kantor tidak bisa menemukan servernya.";
+const QUIC_HELP: &str = "Browser (YouTube, Google, dll.) memakai HTTPS biasa lewat TCP, bukan QUIC/UDP: lebih lancar lewat VPN. Matikan kalau ada aplikasi yang hanya jalan dengan QUIC.";
 const LINK_HELP: &str = "Alamat server + path rahasia. Kalau server memakai kunci: https://KUNCI@domain/path.";
 const RULES_HELP: &str = "domain.com = domain + semua subdomain · *.domain.com = subdomain saja · \
     * dan ? = wildcard · IP, 192.168.*, atau CIDR 10.0.0.0/8 · # = komentar";
@@ -712,6 +713,8 @@ impl App {
                     ui.add_space(8.0);
                     let fake_ip_desc = fake_ip_help(self.cfg.fake_ip);
                     widgets::switch_row(ui, p, &mut self.cfg.fake_ip, "Fake IP (alamat sementara)", fake_ip_desc);
+                    ui.add_space(8.0);
+                    widgets::switch_row(ui, p, &mut self.cfg.block_quic, "Paksa TCP untuk QUIC", QUIC_HELP);
                 });
             });
 

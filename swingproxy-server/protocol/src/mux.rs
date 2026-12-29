@@ -179,6 +179,11 @@ impl Mux {
         &self.shared.counters
     }
 
+    /// Whether both handles are the same connection.
+    pub fn same(&self, other: &Mux) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     pub fn stream_count(&self) -> usize {
         lock(&self.shared.streams).len()
     }

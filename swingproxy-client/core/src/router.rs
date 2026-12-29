@@ -127,6 +127,9 @@ pub struct Router {
     direct: RwLock<Option<DirectNet>>,
     /// Full VPN without fake IP: answers DNS and knows the name behind each address it gave.
     pub dns: Option<Arc<crate::dns::Resolver>>,
+    /// QUIC (UDP 443) that would go through the tunnel is dropped: browsers
+    /// then use HTTPS over TCP at once, which fares far better inside a TCP tunnel.
+    pub block_quic: bool,
 }
 
 /// A connection to the destination, through the tunnel or direct.
@@ -137,7 +140,7 @@ pub enum Conn {
 
 impl Router {
     pub fn new(up: Upstream, fallback: bool, rules: Rules, monitor: Arc<Monitor>) -> Router {
-        Router { up, fallback, rules, monitor, direct: RwLock::new(Some(DirectNet::plain())), dns: None }
+        Router { up, fallback, rules, monitor, direct: RwLock::new(Some(DirectNet::plain())), dns: None, block_quic: false }
     }
 
     /// Answers DNS itself (full VPN without fake IP), see `dns.rs`.

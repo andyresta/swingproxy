@@ -178,6 +178,10 @@ async fn udp_associate(mut s: TcpStream, router: Arc<Router>, src: Source) -> io
                         let _ = sock.send_to(data, a).await;
                     }
                 } else {
+                    if router.block_quic && is_quic(&dst) {
+                        // The browser falls back to HTTPS over TCP at once.
+                        continue;
+                    }
                     if sender.is_none() {
                         match router.open_udp().await {
                             Ok((x, route)) => {
@@ -266,6 +270,15 @@ async fn recv_opt(sock: Option<&UdpSocket>, buf: &mut [u8]) -> io::Result<(usize
         Some(s) => s.recv_from(buf).await,
         None => std::future::pending().await,
     }
+}
+
+/// QUIC / HTTP/3: UDP to port 443.
+fn is_quic(dst: &Addr) -> bool {
+    let port = match dst {
+        Addr::Socket(a) => a.port(),
+        Addr::Domain(_, p) => *p,
+    };
+    port == 443
 }
 
 /// Parses a SOCKS5 UDP request datagram: RSV(2) FRAG(1) ADDR DATA.
@@ -410,6 +423,14 @@ async fn http(mut s: TcpStream, router: Arc<Router>, src: Source) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quic_is_udp_443() {
+        assert!(is_quic(&Addr::Domain("www.youtube.com".into(), 443)));
+        assert!(is_quic(&Addr::Socket("142.250.4.91:443".parse().unwrap())));
+        assert!(!is_quic(&Addr::Domain("dns.google".into(), 853)));
+        assert!(!is_quic(&Addr::Socket("8.8.8.8:53".parse().unwrap())));
+    }
 
     #[test]
     fn host_port() {

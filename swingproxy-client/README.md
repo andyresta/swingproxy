@@ -351,6 +351,20 @@ perlu perubahan di server. Ini memangkas **satu kali bolak-balik ke server per k
 terasa besar kalau server jauh (mis. Indonesia ke VPS Eropa, ~150–200 ms per bolak-balik). Kalau
 server gagal menghubungi tujuan, kegagalan muncul sebagai koneksi yang terputus (bukan error di awal).
 
+## Lebih cepat dan stabil (sejak 0.3.1)
+
+- **Beberapa koneksi ke server.** Selain koneksi utama, client membuka 2 koneksi cadangan ke
+  server yang sama. Koneksi baru (stream) dikirim ke koneksi yang paling sepi, jadi satu unduhan
+  besar tidak memperlambat browsing. Kalau koneksi utama putus, koneksi cadangan langsung dipakai
+  tanpa menyambung ulang. Server tidak perlu diubah; di portal admin satu PC tampil dengan 3 koneksi.
+- **Putus lebih cepat ketahuan.** Client mengirim ping tiap 5 detik dan menganggap koneksi mati
+  setelah 15 detik tanpa kabar (dulu 10 dan 30 detik): saat Wi-Fi berganti atau sinyal hilang,
+  tersambung lagi lebih cepat.
+- **QUIC lewat TCP.** UDP ke port 443 (QUIC / HTTP/3, dipakai Chrome, YouTube, Google) yang akan
+  lewat VPN dibuang, sehingga browser langsung memakai HTTPS biasa lewat TCP. QUIC di dalam tunnel
+  TCP sering tersendat. Bisa dimatikan di Pengaturan → Lanjutan → **Paksa TCP untuk QUIC** (untuk
+  aplikasi yang hanya jalan dengan QUIC). Trafik yang dikecualikan split tunnel tidak tersentuh.
+
 ## Lolos blokir domain (DoH + ECH)
 
 Client melindungi nama server dari jaringan lokal secara otomatis, tanpa perlu diatur:
@@ -425,6 +439,9 @@ Encrypted ClientHello**.
 - ✅ 0.3.0: **pembaruan dari aplikasi**. Banner + titik di ikon tray saat ada rilis baru; di
   Windows satu klik *Update sekarang* (lalu izin UAC) mengunduh, memeriksa tanda tangan Ed25519 dan
   memasang versi baru, lalu membuka SwingPRO lagi. macOS/Linux membuka halaman unduhan.
+- ✅ 0.3.1: lebih cepat dan stabil. 2 koneksi cadangan ke server (stream ke yang paling sepi,
+  ambil alih seketika saat koneksi utama putus), ping 5 detik / putus setelah 15 detik, dan QUIC
+  (UDP 443) lewat VPN diarahkan ke TCP (bisa dimatikan).
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode

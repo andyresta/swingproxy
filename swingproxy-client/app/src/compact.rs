@@ -3,7 +3,7 @@
 //! behaviour as the classic layout; long explanations open with a "?".
 
 use crate::theme::Pal;
-use crate::{App, DNS_LEAK_HELP, IPV6_HELP, LINK_HELP, Look, Page, RULES_HELP, fake_ip_help, human_bytes, human_duration, rule_count, widgets};
+use crate::{App, DNS_LEAK_HELP, IPV6_HELP, LINK_HELP, Look, Page, QUIC_HELP, RULES_HELP, fake_ip_help, human_bytes, human_duration, rule_count, widgets};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::atomic::Ordering;
@@ -300,6 +300,8 @@ impl App {
                     ui.add_space(8.0);
                     let help = fake_ip_help(self.cfg.fake_ip);
                     widgets::switch_row(ui, p, &mut self.cfg.fake_ip, "Fake IP", help);
+                    ui.add_space(8.0);
+                    widgets::switch_row(ui, p, &mut self.cfg.block_quic, "Paksa TCP untuk QUIC", QUIC_HELP);
                 }),
                 Topic::App => widgets::card(ui, p, |ui| {
                     self.appearance_choice(ui, p);
