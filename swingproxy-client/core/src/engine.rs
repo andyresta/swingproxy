@@ -258,6 +258,9 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
         let tunnel = Arc::new(Tunnel::new(ep, status.counters.clone(), status.ech.clone()));
         // ECH that did not get through is tried again in the background.
         tokio::spawn(tunnel.clone().ech_upgrade_loop(stop.child_token()));
+        // Extra connections to the server: streams spread over them, and one
+        // takes over at once when the main connection dies.
+        tokio::spawn(tunnel.clone().pool_loop(stop.child_token()));
         Some(tunnel)
     } else {
         None
@@ -310,7 +313,9 @@ async fn run(cfg: ClientConfig, status: Arc<Status>, monitor: Arc<Monitor>, stop
     }
     // Full VPN without fake IP: DNS answered here with real addresses (dns.rs).
     let dns = (cfg.mode == Mode::Tun && !cfg.fake_ip).then(|| Arc::new(crate::dns::Resolver::new()));
-    let router = Arc::new(Router::new(up.clone(), cfg.fallback_direct && cfg.mode == Mode::Proxy, rules, monitor).with_dns(dns));
+    let mut router = Router::new(up.clone(), cfg.fallback_direct && cfg.mode == Mode::Proxy, rules, monitor).with_dns(dns);
+    router.block_quic = cfg.block_quic;
+    let router = Arc::new(router);
     tokio::spawn(inbound::serve(listener, router.clone(), stop.child_token()));
 
     let mut tun: Option<TunHandle> = None;

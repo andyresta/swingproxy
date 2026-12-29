@@ -96,6 +96,10 @@ pub struct ClientConfig {
     /// from the local network's DNS.
     #[serde(default)]
     pub fake_ip: bool,
+    /// Drop QUIC (UDP 443) that would go through the VPN, so browsers use
+    /// HTTPS over TCP: faster and steadier inside the tunnel.
+    #[serde(default = "default_true")]
+    pub block_quic: bool,
     /// If the VPN cannot connect (or drops), use the normal network until it
     /// is back, like WARP. Off = never send traffic outside the VPN.
     #[serde(default = "default_true")]
@@ -148,7 +152,7 @@ fn default_listen() -> String {
 
 impl Default for ClientConfig {
     fn default() -> Self {
-        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fake_ip: false, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
+        ClientConfig { link: String::new(), mode: Mode::Proxy, listen: default_listen(), ipv6: false, block_dns_leak: true, fake_ip: false, block_quic: true, fallback_direct: true, split_mode: Default::default(), split_rules: Vec::new(),
             close_to_tray: true,
             ui_style: UiStyle::Classic,
             appearance: Appearance::System,

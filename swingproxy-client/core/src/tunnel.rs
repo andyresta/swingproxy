@@ -11,6 +11,12 @@
 //! again later: reconnects skip it for a while (1 min, doubling up to 10 min),
 //! and in the background a new ECH connection is made; once it works, new
 //! streams use it and the old connection closes when its streams are done.
+//!
+//! Next to the main connection the tunnel keeps a few extra ones to the same
+//! server (see [`Tunnel::pool_loop`]): new streams go to the least busy one,
+//! so one big download does not hold up everything else, and when the main
+//! connection dies an extra one takes over at once instead of a reconnect.
+//! Each connection pings every 5 s and counts as dead after 15 s of silence.
 
 use crate::direct::{DirectNet, PhysIface};
 use crate::doh;
@@ -20,7 +26,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
-use swingproxy_protocol::ws::{spawn_mux, ws_config};
+use swingproxy_protocol::ws::{Keepalive, spawn_mux_with, ws_config};
 use swingproxy_protocol::{
     APPROVAL_HEADER, Addr, CLIENT_VERSION_HEADER, Counters, DEVICE_ID_HEADER, DEVICE_NAME_HEADER, DEVICE_OS_HEADER, Mux, MuxStream,
     PROTOCOL_VERSION, Role, UdpSession, VERSION_HEADER,
@@ -51,6 +57,15 @@ const ECH_RETRY_MAX: Duration = Duration::from_secs(600);
 const STREAM_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// How often the background task checks whether ECH can be tried again.
 const ECH_UPGRADE_CHECK: Duration = Duration::from_secs(15);
+/// Our side of the keep-alive: a dead connection (Wi-Fi gone, NAT dropped)
+/// is noticed within 15 s instead of 30 s. The server keeps its own timing.
+const CLIENT_KEEPALIVE: Keepalive = Keepalive { ping: Duration::from_secs(5), idle: Duration::from_secs(15) };
+/// Extra connections next to the main one (see [`Tunnel::pool_loop`]).
+const POOL_EXTRA: usize = 2;
+/// How often the pool is checked and topped up.
+const POOL_CHECK: Duration = Duration::from_secs(5);
+/// After an extra connection could not be made.
+const POOL_RETRY: Duration = Duration::from_secs(30);
 /// The connection replaced by an ECH one is closed once its streams are done,
 /// or after this long at the latest.
 const DRAIN_MAX: Duration = Duration::from_secs(30 * 60);
@@ -141,6 +156,11 @@ pub struct Tunnel {
     ech_view: Arc<EchView>,
     /// A Jumper Cloud: reached through this server tunnel, not directly.
     relay: Option<(Arc<Tunnel>, String)>,
+    /// Extra connections to the same server (see [`Tunnel::pool_loop`]),
+    /// with whether each hides the server name.
+    extra: std::sync::Mutex<Vec<(Mux, bool)>>,
+    /// No new extra connection before this (the last one failed).
+    pool_wait: std::sync::Mutex<Option<Instant>>,
 }
 
 fn roots() -> rustls::RootCertStore {
@@ -319,6 +339,8 @@ impl Tunnel {
             live_addr: std::sync::Mutex::new(None),
             ech_view,
             relay: None,
+            extra: std::sync::Mutex::new(Vec::new()),
+            pool_wait: std::sync::Mutex::new(None),
         }
     }
 
@@ -429,9 +451,11 @@ impl Tunnel {
     }
 
     /// Like [`mux`](Self::mux) for one stream: right after a failed attempt it
-    /// fails with the same error instead of connecting again.
+    /// fails with the same error instead of connecting again. Of the main and
+    /// the extra connections, the one with the fewest open streams.
     async fn stream_mux(&self) -> io::Result<Mux> {
-        self.mux_or_connect(true).await
+        let main = self.mux_or_connect(true).await?;
+        Ok(least_busy(main, &self.extra.lock().unwrap()))
     }
 
     /// The error of an attempt that failed less than [`STREAM_RETRY_AFTER`] ago.
@@ -447,6 +471,14 @@ impl Tunnel {
             && !m.is_closed()
         {
             return Ok(m.clone());
+        }
+        // The main connection died: a live extra one takes over at once.
+        if let Some((m, hidden)) = self.take_extra() {
+            tracing::info!("koneksi utama putus: koneksi cadangan langsung dipakai");
+            *cur = Some(m.clone());
+            *self.live.lock().unwrap() = Some(m.clone());
+            self.show_ech(hidden);
+            return Ok(m);
         }
         // Checked with the lock held: streams that waited for an attempt share its result.
         if for_stream && let Some(e) = self.just_failed() {
@@ -543,8 +575,74 @@ impl Tunnel {
 
     pub async fn close(&self) {
         self.live.lock().unwrap().take();
+        for (m, _) in self.extra.lock().unwrap().drain(..) {
+            m.close();
+        }
         if let Some(m) = self.current.lock().await.take() {
             m.close();
+        }
+    }
+
+    /// A live extra connection, taken out of the pool (dead ones are dropped).
+    fn take_extra(&self) -> Option<(Mux, bool)> {
+        let mut extra = self.extra.lock().unwrap();
+        extra.retain(|(m, _)| !m.is_closed());
+        // The busiest one: it has the most to lose.
+        let i = (0..extra.len()).max_by_key(|&i| extra[i].0.stream_count())?;
+        Some(extra.swap_remove(i))
+    }
+
+    /// Runs until `stop`: keeps [`POOL_EXTRA`] extra connections to the
+    /// server while the main one is up (only for the VPN server tunnel).
+    pub async fn pool_loop(self: Arc<Self>, stop: CancellationToken) {
+        let mut tick = tokio::time::interval(POOL_CHECK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tick.tick() => {}
+            }
+            self.fill_pool().await;
+        }
+        for (m, _) in self.extra.lock().unwrap().drain(..) {
+            m.close();
+        }
+    }
+
+    async fn fill_pool(&self) {
+        let Some(main) = self.try_current() else { return };
+        let Some(addr) = *self.live_addr.lock().unwrap() else { return };
+        let main_hidden = self.ech_view.get() == EchState::Hidden;
+        {
+            let mut extra = self.extra.lock().unwrap();
+            extra.retain(|(m, _)| !m.is_closed());
+            // The main connection hides the server name: extra ones that show
+            // it are replaced (closed once their streams are done).
+            if main_hidden {
+                for (m, _) in extra.iter().filter(|(_, hidden)| !hidden) {
+                    tokio::spawn(drain(m.clone()));
+                }
+                extra.retain(|(_, hidden)| *hidden);
+            }
+            if extra.len() >= POOL_EXTRA {
+                return;
+            }
+        }
+        if self.pool_wait.lock().unwrap().is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        match self.connect_to(addr).await {
+            // Still the same main connection (not closed or replaced meanwhile).
+            Ok((m, hidden)) if self.try_current().is_some_and(|c| c.same(&main)) => {
+                let mut extra = self.extra.lock().unwrap();
+                extra.push((m, hidden));
+                tracing::debug!(extra = extra.len(), "koneksi cadangan ke server siap");
+            }
+            Ok((m, _)) => m.close(),
+            Err(e) => {
+                tracing::debug!("koneksi cadangan ke server gagal: {e}");
+                *self.pool_wait.lock().unwrap() = Some(Instant::now() + POOL_RETRY);
+            }
         }
     }
 
@@ -757,7 +855,7 @@ impl Tunnel {
         let fut = async {
             let Some(plain) = &self.tls else {
                 let (ws, _) = tokio_tungstenite::client_async_with_config(req, tcp, Some(ws_config())).await.map_err(ws_error)?;
-                return Ok::<_, io::Error>((spawn_mux(ws, Role::Client, self.counters.clone()).0, false));
+                return Ok::<_, io::Error>((spawn_mux_with(ws, Role::Client, self.counters.clone(), CLIENT_KEEPALIVE).0, false));
             };
             let connector = match ech {
                 Some(list) => ech_connector(list)?,
@@ -768,7 +866,7 @@ impl Tunnel {
             let s = connector.connect(name, tcp).await.map_err(tls_error)?;
             let hidden = s.get_ref().1.ech_status() == rustls::client::EchStatus::Accepted;
             let (ws, _) = tokio_tungstenite::client_async_with_config(req, s, Some(ws_config())).await.map_err(ws_error)?;
-            Ok((spawn_mux(ws, Role::Client, self.counters.clone()).0, hidden))
+            Ok((spawn_mux_with(ws, Role::Client, self.counters.clone(), CLIENT_KEEPALIVE).0, hidden))
         };
         let limit = if ech.is_some() { ECH_HANDSHAKE_TIMEOUT } else { HANDSHAKE_TIMEOUT };
         let (mux, hidden) = tokio::time::timeout(limit, fut)
@@ -790,7 +888,7 @@ impl Tunnel {
         let fut = async {
             let (s, _) = cloud::open(server, id, tls, cloud::Hello::Use).await?;
             let (ws, _) = tokio_tungstenite::client_async_with_config(self.request()?, s, Some(ws_config())).await.map_err(ws_error)?;
-            Ok::<_, io::Error>(spawn_mux(ws, Role::Client, self.counters.clone()).0)
+            Ok::<_, io::Error>(spawn_mux_with(ws, Role::Client, self.counters.clone(), CLIENT_KEEPALIVE).0)
         };
         let mux = tokio::time::timeout(cloud::OPEN_TIMEOUT, fut)
             .await
@@ -798,6 +896,17 @@ impl Tunnel {
         tracing::info!(jumper = %id, ms = started.elapsed().as_millis() as u64, "jumper cloud tersambung lewat server");
         Ok((mux, SocketAddr::from(([0, 0, 0, 0], 0)), false))
     }
+}
+
+/// The connection with the fewest open streams; `main` on a tie.
+fn least_busy(main: Mux, extra: &[(Mux, bool)]) -> Mux {
+    let mut best = main;
+    for (m, _) in extra {
+        if !m.is_closed() && m.stream_count() < best.stream_count() {
+            best = m.clone();
+        }
+    }
+    best
 }
 
 /// Closes a replaced connection once its streams are done (or after
@@ -937,6 +1046,88 @@ mod tests {
         t.set_direct(DirectNet::plain());
         assert!(t.open_tcp(&target).await.is_err());
         assert_eq!(attempts.load(Ordering::SeqCst), 3, "another network: tried at once");
+    }
+
+    /// A local server for tests: accepts tunnels (plain WebSocket) and echoes
+    /// every TCP stream. Returns its port and how many tunnels it accepted.
+    async fn echo_server() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use swingproxy_protocol::Inbound;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                n.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let ws = tokio_tungstenite::accept_async_with_config(s, Some(ws_config())).await.unwrap();
+                    let (_m, inbound) = spawn_mux_with(ws, Role::Server, Arc::default(), Keepalive::default());
+                    let mut inbound = inbound.unwrap();
+                    while let Some(ib) = inbound.recv().await {
+                        if let Inbound::Tcp(p) = ib {
+                            tokio::spawn(async move {
+                                let (mut r, mut w) = tokio::io::split(p.accept());
+                                let _ = tokio::io::copy(&mut r, &mut w).await;
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        (port, accepted)
+    }
+
+    async fn echoes(s: &mut MuxStream) -> bool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0u8; 2];
+        s.write_all(b"hi").await.is_ok() && s.read_exact(&mut buf).await.is_ok() && &buf == b"hi"
+    }
+
+    /// Streams spread over the main and the extra connections; when the main
+    /// one dies an extra one takes over without connecting again.
+    #[tokio::test]
+    async fn pool_spreads_streams_and_takes_over() {
+        let (port, accepted) = echo_server().await;
+        let ep = Endpoint { tls: false, host: "127.0.0.1".into(), port, path: "/x".into(), token: String::new() };
+        let t = Arc::new(Tunnel::new(ep, Arc::new(Counters::default()), Arc::new(EchView::default())));
+        let main = t.mux().await.unwrap();
+        for _ in 0..POOL_EXTRA + 2 {
+            t.fill_pool().await;
+        }
+        assert_eq!(t.extra.lock().unwrap().len(), POOL_EXTRA, "topped up, not more");
+        assert_eq!(accepted.load(Ordering::SeqCst), 1 + POOL_EXTRA);
+
+        let target = Addr::Domain("echo.test".into(), 7);
+        let mut streams = Vec::new();
+        for _ in 0..2 * (1 + POOL_EXTRA) {
+            let mut s = t.open_tcp_confirmed(&target).await.unwrap();
+            assert!(echoes(&mut s).await);
+            streams.push(s);
+        }
+        assert_eq!(main.stream_count(), 2, "evenly spread");
+        assert!(t.extra.lock().unwrap().iter().all(|(m, _)| m.stream_count() == 2));
+
+        main.close();
+        let next = t.mux().await.unwrap();
+        assert!(!next.same(&main) && !next.is_closed());
+        assert_eq!(accepted.load(Ordering::SeqCst), 1 + POOL_EXTRA, "taken over, no new connection");
+        assert_eq!(t.extra.lock().unwrap().len(), POOL_EXTRA - 1);
+        // Streams on the other connections keep working; those on the dead one ended.
+        let mut alive = 0;
+        for s in &mut streams {
+            if tokio::time::timeout(Duration::from_secs(2), echoes(s)).await.unwrap_or(false) {
+                alive += 1;
+            }
+        }
+        assert_eq!(alive, 2 * POOL_EXTRA);
+
+        t.fill_pool().await;
+        assert_eq!(t.extra.lock().unwrap().len(), POOL_EXTRA, "topped up again");
+        let mut s = t.open_tcp_confirmed(&target).await.unwrap();
+        assert!(echoes(&mut s).await);
+
+        t.close().await;
+        assert!(t.extra.lock().unwrap().is_empty());
     }
 
     #[test]
