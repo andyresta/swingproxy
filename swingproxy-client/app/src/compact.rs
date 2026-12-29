@@ -155,6 +155,7 @@ impl App {
                 }
                 ui.add_space(12.0);
                 self.notice_banner(ui, p);
+                self.updater.banner(ui, p, busy);
             });
             // Pin the speed to the bottom, using its height from the last frame.
             let used = ui.cursor().top() - start;
@@ -311,6 +312,8 @@ impl App {
                     if widgets::switch_row(ui, p, &mut self.cfg.close_to_tray, "Tetap jalan saat ditutup", help) {
                         self.save_app_settings();
                     }
+                    ui.add_space(12.0);
+                    self.updater.settings_row(ui, p);
                 }),
                 Topic::Log => {
                     let h = (ui.clip_rect().height() - 70.0).max(120.0);

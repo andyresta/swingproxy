@@ -92,7 +92,7 @@ async fn ask(net: &DirectNet, resolver: IpAddr, host: &str) -> io::Result<Answer
     Ok(answer)
 }
 
-fn tls() -> TlsConnector {
+pub(crate) fn tls() -> TlsConnector {
     static TLS: OnceLock<TlsConnector> = OnceLock::new();
     TLS.get_or_init(|| {
         let mut roots = rustls::RootCertStore::empty();
@@ -278,7 +278,7 @@ fn http_body(buf: &[u8], eof: bool) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// Decodes a chunked body; None while incomplete.
-fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let i = b.windows(2).position(|w| w == b"\r\n")?;

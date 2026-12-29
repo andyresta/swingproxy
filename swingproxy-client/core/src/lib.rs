@@ -23,6 +23,7 @@ pub mod rules;
 pub mod service;
 pub mod tun_mode;
 pub mod tunnel;
+pub mod update;
 #[cfg(windows)]
 pub mod winnet;
 
