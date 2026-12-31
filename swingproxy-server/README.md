@@ -159,7 +159,12 @@ Isi portal (diperbarui tiap 2 detik):
 - **Semua komputer**: status (menunggu izin, diizinkan, nonaktif), terakhir terlihat, total upload dan
   download, serta kapan dan dari IP mana statusnya terakhir diubah di portal (sejak 0.2.2; komputer
   yang tercatat sebelumnya tampil "sebelum ada catatan"). Setiap aksi di portal juga masuk log server
-  (`admin action`, dengan IP browser dan nama komputer). **Nonaktifkan** memutus komputer itu dan menolaknya sampai diizinkan lagi. **Hapus**
+  (`admin action`, dengan IP browser dan nama komputer).
+
+ID komputer berasal dari ID mesin sistem operasi. Laptop kantor yang dipasang dari satu image disk bisa
+punya ID yang sama; sejak server 0.2.3, ID yang sudah dikenal tapi datang dengan **nama
+komputer lain** dianggap komputer baru (`<id>-<hash nama>`) dan harus diizinkan sendiri. Mengganti nama
+komputer juga membuatnya minta izin lagi. **Nonaktifkan** memutus komputer itu dan menolaknya sampai diizinkan lagi. **Hapus**
   melupakannya: kalau tersambung lagi, ia masuk ke permintaan baru.
 - **Kunci perangkat**: kunci dari `device add`. **Cabut** memutus dan menolak semua komputer yang
   memakai kunci itu, dan bisa diaktifkan lagi.

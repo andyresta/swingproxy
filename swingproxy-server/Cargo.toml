@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "swingproxy-server"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "SwingProxy server: runs on your VPS, behind nginx (port 443) or on its own"
 license = "MIT"
