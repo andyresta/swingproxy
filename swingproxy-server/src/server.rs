@@ -333,6 +333,10 @@ where
     let allow_private = ctx.allow_private;
     while let Some(ib) = inbound.recv().await {
         match ib {
+            Inbound::Tcp(p) if swingproxy_protocol::speed::is_speed(&p.target) => {
+                let device = device.clone();
+                tokio::spawn(async move { crate::speed::handle(p, &device).await });
+            }
             Inbound::Tcp(p) if swingproxy_protocol::hub::is_hub(&p.target) => {
                 let (ctx, device) = (ctx.clone(), device.clone());
                 tokio::spawn(async move { ctx.hub.handle(p, &device).await });

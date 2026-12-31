@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "swingproxy-server"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 description = "SwingProxy server: runs on your VPS, behind nginx (port 443) or on its own"
 license = "MIT"
@@ -27,6 +27,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 toml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+webpki-roots = "1"
 
 [profile.release]
 opt-level = 3

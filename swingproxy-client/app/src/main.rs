@@ -11,6 +11,7 @@ mod helper;
 #[cfg(target_os = "macos")]
 mod macos;
 mod single;
+mod speed_ui;
 mod theme;
 mod tray;
 mod updater;
@@ -89,6 +90,7 @@ struct App {
     jumpers: jumper_ui::JumperUi,
     /// Newer SwingPRO releases: banner, download, installer.
     updater: updater::Updater,
+    speed: speed_ui::SpeedTest,
     /// `--autoconnect` while the service is still starting (right after an
     /// update installed it again): connect once it answers.
     connect_when_service: Option<Instant>,
@@ -200,6 +202,7 @@ impl App {
             quitting: false,
             monitor: monitor_ui::MonitorWin::default(),
             updater: updater::Updater::new(rt.clone()),
+            speed: speed_ui::SpeedTest::new(rt.clone()),
             connect_when_service: None,
             jumpers: jumper_ui::JumperUi::new(rt),
             session_jumper_node: false,
@@ -724,6 +727,9 @@ impl App {
                 self.save_jumpers();
             }
 
+            widgets::section_title(ui, p, "Speed test");
+            widgets::card(ui, p, |ui| self.speed_section(ui, p));
+
             widgets::section_title(ui, p, "Aplikasi");
             widgets::card(ui, p, |ui| {
                 let desc = if self.tray.is_some() {
@@ -952,14 +958,28 @@ impl eframe::App for App {
             });
         }
         // "Cek status" goes through our own local proxy, while connected.
-        // (A proxy open to the network, 0.0.0.0, is still reached on this machine.)
-        let proxy = busy.then(|| self.cfg.listen.parse::<std::net::SocketAddr>().ok()).flatten().map(|mut a| {
+        let proxy = self.local_proxy(busy);
+        self.monitor.show(ui.ctx(), &self.engine, app_icon(), proxy);
+    }
+}
+
+impl App {
+    /// The session's local proxy, while a session runs.
+    /// (A proxy open to the network, 0.0.0.0, is still reached on this machine.)
+    fn local_proxy(&self, busy: bool) -> Option<std::net::SocketAddr> {
+        busy.then(|| self.cfg.listen.parse::<std::net::SocketAddr>().ok()).flatten().map(|mut a| {
             if a.ip().is_unspecified() {
                 a.set_ip(if a.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
             }
             a
-        });
-        self.monitor.show(ui.ctx(), &self.engine, app_icon(), proxy);
+        })
+    }
+
+    /// Settings → Speed test (both layouts): only once connected.
+    fn speed_section(&mut self, ui: &mut egui::Ui, p: &theme::Pal) {
+        let connected = self.engine.lock().unwrap().status().phase() == Phase::Connected;
+        let proxy = self.local_proxy(connected);
+        self.speed.ui(ui, p, proxy, self.cfg.route == RouteMode::Vpn);
     }
 }
 

@@ -21,6 +21,7 @@ pub mod jumper;
 pub mod router;
 pub mod rules;
 pub mod service;
+pub mod speedtest;
 pub mod tun_mode;
 pub mod tunnel;
 pub mod update;

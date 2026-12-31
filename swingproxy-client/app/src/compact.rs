@@ -17,6 +17,7 @@ pub enum Topic {
     Fallback,
     Split,
     Advanced,
+    Speed,
     App,
     Log,
 }
@@ -29,6 +30,7 @@ impl Topic {
             Topic::Fallback => "Saat VPN putus",
             Topic::Split => "Split tunnel",
             Topic::Advanced => "Lanjutan",
+            Topic::Speed => "Speed test",
             Topic::App => "Aplikasi",
             Topic::Log => "Log",
         }
@@ -36,7 +38,7 @@ impl Topic {
 
     /// Can't be edited while connected.
     fn locked_while_busy(self) -> bool {
-        !matches!(self, Topic::App | Topic::Log)
+        !matches!(self, Topic::App | Topic::Log | Topic::Speed)
     }
 }
 
@@ -229,7 +231,7 @@ impl App {
         let split = self.split_value();
         let groups: [(&str, &[(Topic, &str)]); 2] = [
             ("Koneksi", &[(Topic::Route, route), (Topic::Server, &server), (Topic::Fallback, fallback), (Topic::Split, &split)]),
-            ("Lainnya", &[(Topic::App, ""), (Topic::Advanced, ""), (Topic::Log, "")]),
+            ("Lainnya", &[(Topic::Speed, ""), (Topic::App, ""), (Topic::Advanced, ""), (Topic::Log, "")]),
         ];
         let mut open = None;
         for (name, rows) in groups {
@@ -303,6 +305,7 @@ impl App {
                     ui.add_space(8.0);
                     widgets::switch_row(ui, p, &mut self.cfg.block_quic, "Paksa TCP untuk QUIC", QUIC_HELP);
                 }),
+                Topic::Speed => widgets::card(ui, p, |ui| self.speed_section(ui, p)),
                 Topic::App => widgets::card(ui, p, |ui| {
                     self.appearance_choice(ui, p);
                     ui.add_space(12.0);

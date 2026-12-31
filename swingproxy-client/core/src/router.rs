@@ -188,6 +188,9 @@ impl Router {
 
     /// Connects to `target`; also says which way it went.
     pub async fn open_tcp(&self, target: &Addr) -> io::Result<(Conn, Route)> {
+        if swingproxy_protocol::speed::is_speed(target) {
+            return self.open_speed(target).await;
+        }
         if let Some((d, why)) = self.direct_for(target) {
             tracing::debug!(%target, "direct");
             return d.tcp(target).await.map(|s| (Conn::Direct(s), why));
@@ -204,6 +207,21 @@ impl Router {
 
     pub async fn open_udp(&self) -> io::Result<(UdpSession, Route)> {
         self.up.open_udp().await
+    }
+
+    /// Speed test streams (see [`crate::speedtest`]): always to the server,
+    /// never direct or through a jumper; [`crate::speedtest::DIRECT`] is the
+    /// test site over the normal network, for the "without VPN" comparison.
+    async fn open_speed(&self, target: &Addr) -> io::Result<(Conn, Route)> {
+        if matches!(target, Addr::Domain(h, _) if h == crate::speedtest::DIRECT) {
+            let d = self.direct().ok_or_else(|| io::Error::other("jaringan biasa tidak diketahui"))?;
+            let site = Addr::Domain(swingproxy_protocol::speed::CF_HOST.into(), 443);
+            return d.tcp(&site).await.map(|s| (Conn::Direct(s), Route::Split));
+        }
+        match &self.up {
+            Upstream::Vpn(_) => self.up.open_tcp(target).await.map(|(s, r)| (Conn::Tunnel(s), r)),
+            Upstream::Jumper(_) => Err(io::Error::other("speed test hanya untuk koneksi lewat server VPN")),
+        }
     }
 }
 
