@@ -164,6 +164,28 @@ impl Approvals {
         !key_id.is_empty() && self.state().revoked.contains(key_id)
     }
 
+    /// Tells apart computers that send the same id. The id comes from the
+    /// operating system's machine id, and laptops installed from one disk
+    /// image (common in offices) can share it: without this, a second laptop
+    /// would ride on the first one's approval. A known id that arrives with a
+    /// different computer name becomes its own computer (`<id>-<name hash>`),
+    /// which waits for approval like any new one. Renaming a computer also
+    /// makes it ask again.
+    pub fn identify(&self, h: &mut Hello) {
+        let st = self.state();
+        let Some(pc) = st.pcs.get(&h.id) else { return };
+        if pc.name.is_empty() || pc.name.eq_ignore_ascii_case(&h.name) {
+            return;
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(h.name.to_ascii_lowercase().as_bytes());
+        let own = format!("{}-{}", h.id, digest.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>());
+        if !st.pcs.contains_key(&own) {
+            tracing::warn!(pc = %h.name, id = %h.id, same_as = %pc.name, "computer id already used by another computer: this one asks for its own approval");
+        }
+        h.id = own;
+    }
+
     /// Records the computer and says whether it may connect now.
     pub fn check(&self, h: &Hello) -> Decision {
         let t = now();
@@ -398,6 +420,36 @@ mod tests {
 
     fn hello(id: &str) -> Hello {
         Hello { id: id.into(), name: format!("PC-{id}"), key: "laptop".into(), key_id: "k1".into(), ip: "1.2.3.4".into(), ..Default::default() }
+    }
+
+    /// Two laptops from one disk image send the same id: the second one does
+    /// not get the first one's approval.
+    #[test]
+    fn same_id_other_name_asks_again() {
+        let a = Approvals::load(None, true);
+        let mut first = hello("aaa");
+        a.identify(&mut first);
+        assert_eq!(first.id, "aaa");
+        a.check(&first);
+        a.set_status("aaa", Status::Allowed);
+
+        let mut again = hello("aaa");
+        again.name = again.name.to_lowercase();
+        a.identify(&mut again);
+        assert_eq!((again.id.as_str(), a.check(&again)), ("aaa", Decision::Allow), "same computer");
+
+        let mut clone = Hello { name: "OTHER-PC".into(), ..hello("aaa") };
+        a.identify(&mut clone);
+        assert!(clone.id.starts_with("aaa-") && clone.id.len() == 12, "{}", clone.id);
+        assert_eq!(a.check(&clone), Decision::Pending);
+        // Stable, and the first computer is unaffected.
+        let mut clone2 = Hello { name: "OTHER-PC".into(), ..hello("aaa") };
+        a.identify(&mut clone2);
+        assert_eq!(clone2.id, clone.id);
+        assert_eq!(a.state().pcs["aaa"].name, "pc-aaa");
+        let mut first = hello("aaa");
+        a.identify(&mut first);
+        assert_eq!(a.check(&first), Decision::Allow);
     }
 
     #[test]

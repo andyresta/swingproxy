@@ -288,7 +288,7 @@ where
         let name = Some(header(DEVICE_NAME_HEADER, 64)).filter(|n| !n.is_empty()).unwrap_or_else(|| {
             if key.is_empty() { "(klien lama)".to_string() } else { format!("{key} (klien lama)") }
         });
-        let me = Hello {
+        let mut me = Hello {
             id: device_id(h.get(DEVICE_ID_HEADER).and_then(|v| v.to_str().ok()), &key_id, &client_ip),
             name,
             os: header(DEVICE_OS_HEADER, 48),
@@ -297,6 +297,7 @@ where
             key_id,
             ip: client_ip,
         };
+        ctx.approvals.identify(&mut me);
         match ctx.approvals.check(&me) {
             Decision::Allow => {}
             Decision::Pending => {
