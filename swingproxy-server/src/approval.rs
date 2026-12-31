@@ -51,6 +51,13 @@ pub struct Pc {
     pub up: u64,
     #[serde(default)]
     pub down: u64,
+    /// When the status was last set in the portal (unix seconds, 0 = never:
+    /// a computer recorded before 0.2.2, or allowed because approval was off).
+    #[serde(default)]
+    pub status_at: u64,
+    /// The browser address that set it.
+    #[serde(default)]
+    pub status_by: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -185,6 +192,8 @@ impl Approvals {
                 last_ip: String::new(),
                 up: 0,
                 down: 0,
+                status_at: 0,
+                status_by: String::new(),
             }
         });
         pc.name = h.name.clone();
@@ -243,22 +252,36 @@ impl Approvals {
         n
     }
 
+    #[cfg(test)]
     pub fn set_status(&self, id: &str, status: Status) -> bool {
-        let ok = match self.state().pcs.get_mut(id) {
+        self.set_status_by(id, status, "").is_some()
+    }
+
+    /// Sets the status from the portal, remembering when and from where.
+    /// Returns the computer's name, `None` if it is unknown.
+    pub fn set_status_by(&self, id: &str, status: Status, by: &str) -> Option<String> {
+        let name = match self.state().pcs.get_mut(id) {
             Some(pc) => {
                 pc.status = status;
-                true
+                pc.status_at = now();
+                pc.status_by = by.to_string();
+                Some(pc.name.clone())
             }
-            None => false,
+            None => None,
         };
-        if ok {
+        if name.is_some() {
             if status != Status::Allowed {
                 self.drop_live(|l| l.pc == id);
             }
             self.dirty.store(true, Ordering::Relaxed);
             self.save();
         }
-        ok
+        name
+    }
+
+    /// The computer's name, if it is known.
+    pub fn name_of(&self, id: &str) -> Option<String> {
+        self.state().pcs.get(id).map(|p| p.name.clone())
     }
 
     /// Forgets the computer: if it connects again it waits for approval anew.
@@ -390,6 +413,10 @@ mod tests {
         a.set_status("aaa", Status::Disabled);
         assert_eq!(a.check(&hello("aaa")), Decision::Refuse);
         assert!(!a.set_status("nope", Status::Allowed));
+        assert_eq!(a.set_status_by("aaa", Status::Allowed, "203.0.113.9").as_deref(), Some(a.state().pcs["aaa"].name.as_str()));
+        let pc = a.state().pcs["aaa"].clone();
+        assert!(pc.status_at > 0);
+        assert_eq!(pc.status_by, "203.0.113.9");
 
         // Survives a restart.
         a.set_status("aaa", Status::Allowed);

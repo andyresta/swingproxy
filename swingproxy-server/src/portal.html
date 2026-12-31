@@ -160,6 +160,13 @@ function pcCell(p) {
   return el("td", { class: "pc" }, el("b", { text: p.name || "(tanpa nama)" }),
     el("span", { class: "sub", text: extra || "—" }), el("div", { class: "sub mono", text: p.id, title: "ID komputer" }));
 }
+// Who set the status, so an unexpected "diizinkan" can be traced.
+function statusNote(p, now) {
+  if (p.status === "pending") return "pertama minta " + ago(p.first_seen, now);
+  const what = p.status === "allowed" ? "diizinkan" : "dinonaktifkan";
+  if (!p.status_at) return what + " sebelum ada catatan · pertama terlihat " + ago(p.first_seen, now);
+  return what + " " + ago(p.status_at, now) + (p.status_by ? " dari IP " + p.status_by : "");
+}
 function pcActions(p) {
   const td = el("td", { class: "acts" });
   if (p.status !== "allowed") td.append(btn("Izinkan", "primary", "allow", p.id));
@@ -187,13 +194,25 @@ function render(s) {
   }
   prev = new Map(s.live.map((l) => [l.conn, l])); prevAt = t;
 
+  // One row per computer: SwingPRO 0.3.1+ keeps several connections to the
+  // server (and briefly more while it replaces them), so they are added up.
+  const groups = new Map();
+  for (const l of s.live) {
+    const r = rates.get(l.conn);
+    let g = groups.get(l.pc);
+    if (!g) groups.set(l.pc, g = { pc: l.pc, ips: [], since: l.since, up: 0, down: 0, rup: 0, rdown: 0, n: 0 });
+    if (!g.ips.includes(l.ip)) g.ips.push(l.ip);
+    g.since = Math.min(g.since, l.since); g.up += l.up; g.down += l.down; g.rup += r[0]; g.rdown += r[1]; g.n++;
+  }
+  const live = [...groups.values()];
+
   const pending = s.pcs.filter((p) => p.status === "pending");
-  $("s-live").textContent = s.live.length;
+  $("s-live").textContent = live.length;
   $("s-pend").textContent = pending.length;
   $("s-up").textContent = rate(upAll);
   $("s-down").textContent = rate(downAll);
   $("n-pend").textContent = pending.length ? "(" + pending.length + ")" : "";
-  $("n-live").textContent = "(" + s.live.length + ")";
+  $("n-live").textContent = "(" + live.length + ")";
   $("n-pcs").textContent = "(" + s.pcs.length + ")";
 
   const pend = $("pending");
@@ -208,14 +227,15 @@ function render(s) {
     btn("Tolak", "", "disable", p.id, "Tolak " + p.name + "? Komputer ini akan nonaktif sampai diizinkan."),
     btn("Hapus", "danger", "delete", p.id))));
 
-  fill($("live"), s.live.map((l) => {
-    const p = byId.get(l.pc) || { id: l.pc, name: l.pc, status: "allowed" }, r = rates.get(l.conn);
+  fill($("live"), live.map((g) => {
+    const p = byId.get(g.pc) || { id: g.pc, name: g.pc, status: "allowed" };
     return el("tr", null, pcCell(p),
-      el("td", { class: "hide-sm mono", text: l.ip }),
-      el("td", { class: "hide-sm", text: dur(l.since, now), title: when(l.since) }),
-      el("td", { class: "num", text: bytes(l.up) }),
-      el("td", { class: "num", text: bytes(l.down) }),
-      el("td", { class: "num", text: rate(r[0]) + " / " + rate(r[1]) }),
+      el("td", { class: "hide-sm mono" }, el("div", { text: g.ips.join(", ") }),
+        el("div", { class: "sub", text: g.n + " koneksi", title: "Koneksi tunnel yang terbuka dari komputer ini" })),
+      el("td", { class: "hide-sm", text: dur(g.since, now), title: when(g.since) }),
+      el("td", { class: "num", text: bytes(g.up) }),
+      el("td", { class: "num", text: bytes(g.down) }),
+      el("td", { class: "num", text: rate(g.rup) + " / " + rate(g.rdown) }),
       el("td", { class: "acts" }, btn("Nonaktifkan", "", "disable", p.id, "Nonaktifkan " + p.name + "? Komputer ini langsung diputus.")));
   }), 7, "Tidak ada perangkat yang tersambung.");
 
@@ -224,7 +244,8 @@ function render(s) {
     el("td", null, el("span", { class: "badge " + p.status, text: STATUS[p.status] || p.status }),
       liveIds.has(p.id) ? el("div", { class: "badge live", text: "● tersambung" }) : null),
     el("td", { class: "hide-sm", text: p.key || "—" }),
-    el("td", { class: "hide-sm", title: when(p.last_seen) }, el("div", { text: ago(p.last_seen, now) }), el("div", { class: "sub mono", text: p.last_ip || "" })),
+    el("td", { class: "hide-sm", title: when(p.last_seen) }, el("div", { text: ago(p.last_seen, now) }), el("div", { class: "sub mono", text: p.last_ip || "" }),
+      el("div", { class: "sub", text: statusNote(p, now), title: p.status_at ? when(p.status_at) : "" })),
     el("td", { class: "num", text: bytes(p.up) }),
     el("td", { class: "num", text: bytes(p.down) }),
     pcActions(p))), 7, "Belum ada komputer yang pernah tersambung.");
