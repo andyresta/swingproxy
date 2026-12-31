@@ -66,9 +66,14 @@ const POOL_EXTRA: usize = 2;
 const POOL_CHECK: Duration = Duration::from_secs(5);
 /// After an extra connection could not be made.
 const POOL_RETRY: Duration = Duration::from_secs(30);
-/// The connection replaced by an ECH one is closed once its streams are done,
-/// or after this long at the latest.
+/// A replaced connection (by an ECH one, or a pool connection that showed the
+/// server name) is closed once its streams are done, once no data moved
+/// through it for [`DRAIN_QUIET`], or after [`DRAIN_MAX`] at the latest.
+/// Streams that just sit open (push channels, idle keep-alive sockets) would
+/// otherwise hold it for the full time; apps open them again on the new one.
 const DRAIN_MAX: Duration = Duration::from_secs(30 * 60);
+const DRAIN_QUIET: Duration = Duration::from_secs(20);
+const DRAIN_CHECK: Duration = Duration::from_secs(2);
 
 /// What the network can see of the server name on the live connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -909,12 +914,23 @@ fn least_busy(main: Mux, extra: &[(Mux, bool)]) -> Mux {
     best
 }
 
-/// Closes a replaced connection once its streams are done (or after
-/// [`DRAIN_MAX`]), so nothing in progress is cut off.
+/// Closes a replaced connection once its streams are done or quiet (see
+/// [`DRAIN_QUIET`]), so a download in progress is not cut off.
 async fn drain(old: Mux) {
-    let deadline = Instant::now() + DRAIN_MAX;
+    drain_with(old, DRAIN_QUIET, DRAIN_CHECK, DRAIN_MAX).await
+}
+
+async fn drain_with(old: Mux, quiet: Duration, check: Duration, max: Duration) {
+    let deadline = Instant::now() + max;
+    let (mut moved, mut quiet_since) = (old.bytes_moved(), Instant::now());
     while !old.is_closed() && old.stream_count() > 0 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(check).await;
+        let now_moved = old.bytes_moved();
+        if now_moved != moved {
+            (moved, quiet_since) = (now_moved, Instant::now());
+        } else if quiet_since.elapsed() >= quiet {
+            break;
+        }
     }
     old.close();
 }
@@ -1128,6 +1144,25 @@ mod tests {
 
         t.close().await;
         assert!(t.extra.lock().unwrap().is_empty());
+    }
+
+    /// A replaced connection stays while data moves on it and closes once it
+    /// goes quiet, even with a stream still open.
+    #[tokio::test]
+    async fn drain_waits_for_traffic_then_closes_quiet_connection() {
+        let (port, _) = echo_server().await;
+        let ep = Endpoint { tls: false, host: "127.0.0.1".into(), port, path: "/x".into(), token: String::new() };
+        let t = Tunnel::new(ep, Arc::new(Counters::default()), Arc::new(EchView::default()));
+        let old = t.mux().await.unwrap();
+        let mut s = t.open_tcp_confirmed(&Addr::Domain("echo.test".into(), 7)).await.unwrap();
+        let task = tokio::spawn(drain_with(old.clone(), Duration::from_millis(400), Duration::from_millis(50), Duration::from_secs(30)));
+        for _ in 0..10 {
+            assert!(echoes(&mut s).await);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!old.is_closed(), "busy: kept");
+        tokio::time::timeout(Duration::from_secs(3), task).await.expect("closed once quiet").unwrap();
+        assert!(old.is_closed());
     }
 
     #[test]

@@ -433,9 +433,10 @@ impl Admin {
             return Resp::json(403, &serde_json::json!({"ok": false, "error": "sesi tidak valid, muat ulang halaman"}));
         }
         let a_ = view.approvals;
+        let pc = a_.name_of(&a.id).unwrap_or_default();
         let ok = match a.action.as_str() {
-            "allow" => a_.set_status(&a.id, Status::Allowed),
-            "disable" => a_.set_status(&a.id, Status::Disabled),
+            "allow" => a_.set_status_by(&a.id, Status::Allowed, &req.ip).is_some(),
+            "disable" => a_.set_status_by(&a.id, Status::Disabled, &req.ip).is_some(),
             "delete" => a_.remove(&a.id),
             "revoke_key" | "restore_key" => {
                 let known = view.devices.list().iter().any(|d| d.id == a.id);
@@ -453,7 +454,7 @@ impl Admin {
             }
             _ => false,
         };
-        tracing::info!(client = %req.ip, action = %a.action, id = %a.id, ok, "admin action");
+        tracing::info!(client = %req.ip, action = %a.action, id = %a.id, pc = %pc, ok, "admin action");
         Resp::json(if ok { 200 } else { 400 }, &serde_json::json!({"ok": ok}))
     }
 

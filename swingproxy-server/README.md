@@ -154,8 +154,12 @@ Isi portal (diperbarui tiap 2 detik):
 - **Permintaan masuk**: nama komputer, OS, versi aplikasi, kunci yang dipakai, IP. Tombol Izinkan,
   Tolak, Hapus.
 - **Perangkat aktif**: yang sedang tersambung, IP, sejak kapan, upload/download dan kecepatannya.
+  Satu baris per komputer dengan jumlah koneksinya: SwingPRO 0.3.1+ memakai 3 koneksi (1 utama,
+  2 cadangan), dan sebentar lebih banyak saat koneksi lama sedang diganti (mis. beralih ke ECH).
 - **Semua komputer**: status (menunggu izin, diizinkan, nonaktif), terakhir terlihat, total upload dan
-  download. **Nonaktifkan** memutus komputer itu dan menolaknya sampai diizinkan lagi. **Hapus**
+  download, serta kapan dan dari IP mana statusnya terakhir diubah di portal (sejak 0.2.2; komputer
+  yang tercatat sebelumnya tampil "sebelum ada catatan"). Setiap aksi di portal juga masuk log server
+  (`admin action`, dengan IP browser dan nama komputer). **Nonaktifkan** memutus komputer itu dan menolaknya sampai diizinkan lagi. **Hapus**
   melupakannya: kalau tersambung lagi, ia masuk ke permintaan baru.
 - **Kunci perangkat**: kunci dari `device add`. **Cabut** memutus dan menolak semua komputer yang
   memakai kunci itu, dan bisa diaktifkan lagi.

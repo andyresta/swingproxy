@@ -442,6 +442,8 @@ Encrypted ClientHello**.
 - ✅ 0.3.1: lebih cepat dan stabil. 2 koneksi cadangan ke server (stream ke yang paling sepi,
   ambil alih seketika saat koneksi utama putus), ping 5 detik / putus setelah 15 detik, dan QUIC
   (UDP 443) lewat VPN diarahkan ke TCP (bisa dimatikan).
+- ✅ 0.3.2: koneksi lama yang diganti (saat beralih ke ECH) ditutup setelah 20 detik tanpa data,
+  bukan menunggu sampai 30 menit; unduhan yang masih berjalan tetap dibiarkan selesai.
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode

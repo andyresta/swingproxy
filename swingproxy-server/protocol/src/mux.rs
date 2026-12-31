@@ -74,6 +74,8 @@ struct Shared {
     inbound: Mutex<Option<mpsc::UnboundedSender<Inbound>>>,
     closed: CancellationToken,
     counters: Arc<Counters>,
+    /// Stream data through this connection alone (the counters may be shared).
+    moved: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -161,6 +163,7 @@ impl Mux {
             inbound: Mutex::new(inbound_tx),
             closed: CancellationToken::new(),
             counters,
+            moved: AtomicU64::new(0),
         });
         (Mux { shared }, out_rx, inbound_rx)
     }
@@ -177,6 +180,11 @@ impl Mux {
 
     pub fn counters(&self) -> &Arc<Counters> {
         &self.shared.counters
+    }
+
+    /// Bytes of stream data sent and received through this connection.
+    pub fn bytes_moved(&self) -> u64 {
+        self.shared.moved.load(Ordering::Relaxed)
     }
 
     /// Whether both handles are the same connection.
@@ -276,6 +284,7 @@ impl Mux {
         match kind {
             DATA => {
                 sh.counters.rx.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                sh.moved.fetch_add(payload.len() as u64, Ordering::Relaxed);
                 sh.deliver(id, Event::Data(payload));
             }
             WINDOW => {
@@ -299,6 +308,7 @@ impl Mux {
                 if let Ok((addr, n)) = Addr::decode(&payload) {
                     let data = payload.slice(n..);
                     sh.counters.rx.fetch_add(data.len() as u64, Ordering::Relaxed);
+                    sh.moved.fetch_add(data.len() as u64, Ordering::Relaxed);
                     sh.deliver(id, Event::Udp(addr, data));
                 }
             }
@@ -468,6 +478,7 @@ impl AsyncWrite for MuxStream {
                     return Poll::Ready(Err(not_connected()));
                 }
                 this.shared.counters.tx.fetch_add(n as u64, Ordering::Relaxed);
+                this.shared.moved.fetch_add(n as u64, Ordering::Relaxed);
                 return Poll::Ready(Ok(n));
             }
             if registered {
@@ -544,6 +555,7 @@ impl UdpSender {
             return Err(not_connected());
         }
         self.shared.counters.tx.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.shared.moved.fetch_add(data.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 }
