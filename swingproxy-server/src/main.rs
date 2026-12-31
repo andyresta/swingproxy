@@ -4,6 +4,7 @@ mod config;
 mod devices;
 mod relay;
 mod server;
+mod speed;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};

@@ -161,6 +161,11 @@ Isi portal (diperbarui tiap 2 detik):
   yang tercatat sebelumnya tampil "sebelum ada catatan"). Setiap aksi di portal juga masuk log server
   (`admin action`, dengan IP browser dan nama komputer).
 
+Speed test (sejak 0.2.4): aplikasi SwingPRO 0.3.3+ mengukur kecepatan PC ↔ server lewat tunnel-nya
+sendiri (nama khusus `*.speed.swingpro`, hanya untuk komputer yang sudah diizinkan), dan meminta server
+mengukur koneksinya ke internet: server mengunduh paling banyak 25 MB dari `speed.cloudflare.com`
+(paling lama 8 detik, paling banyak 2 tes sekaligus).
+
 ID komputer berasal dari ID mesin sistem operasi. Laptop kantor yang dipasang dari satu image disk bisa
 punya ID yang sama; sejak server 0.2.3, ID yang sudah dikenal tapi datang dengan **nama
 komputer lain** dianggap komputer baru (`<id>-<hash nama>`) dan harus diizinkan sendiri. Mengganti nama

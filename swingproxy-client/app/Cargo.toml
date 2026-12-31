@@ -13,7 +13,7 @@ path = "src/main.rs"
 swingproxy-core = { path = "../core" }
 anyhow = "1"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "wayland", "x11"] }
-tokio = { version = "1", features = ["rt-multi-thread", "signal", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "macros", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # System tray. On Linux the KSNI backend talks D-Bus directly: no GTK or

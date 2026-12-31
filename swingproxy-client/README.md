@@ -365,6 +365,22 @@ server gagal menghubungi tujuan, kegagalan muncul sebagai koneksi yang terputus 
   TCP sering tersendat. Bisa dimatikan di Pengaturan → Lanjutan → **Paksa TCP untuk QUIC** (untuk
   aplikasi yang hanya jalan dengan QUIC). Trafik yang dikecualikan split tunnel tidak tersentuh.
 
+## Speed test (sejak 0.3.3)
+
+Pengaturan → **Speed test** menggambar PC → server VPN → internet, dengan kecepatan dan ping di
+tiap sambungan; yang paling lambat diberi warna kuning, dan satu kalimat menyebut penyebabnya
+(Wi-Fi/ISP Anda atau koneksi VPS).
+
+- **PC ↔ server**: ping, download dan upload lewat tunnel yang sedang dipakai (paling banyak
+  25 MB turun / 10 MB naik, paling lama 8 detik per arah).
+- **Server ↔ internet**: server sendiri mengukur ping dan download ke `speed.cloudflare.com`.
+- **Total ke internet**: unduhan dari Cloudflare lewat VPN, sama seperti browser.
+- **Bandingkan tanpa VPN** (tombol terpisah): unduhan yang sama lewat jaringan biasa, tidak lewat VPN.
+
+Hanya saat tersambung lewat server VPN (bukan Jumper), dan perlu server 0.2.4 atau lebih baru (server
+lama: hanya baris total yang terisi). Tes berjalan lewat proxy lokal sesi itu, jadi juga bekerja
+saat VPN dijalankan oleh layanan SwingPRO.
+
 ## Lolos blokir domain (DoH + ECH)
 
 Client melindungi nama server dari jaringan lokal secara otomatis, tanpa perlu diatur:
@@ -444,6 +460,8 @@ Encrypted ClientHello**.
   (UDP 443) lewat VPN diarahkan ke TCP (bisa dimatikan).
 - ✅ 0.3.2: koneksi lama yang diganti (saat beralih ke ECH) ditutup setelah 20 detik tanpa data,
   bukan menunggu sampai 30 menit; unduhan yang masih berjalan tetap dibiarkan selesai.
+- ✅ 0.3.3: **Speed test** di Pengaturan: PC ↔ server ↔ internet dengan kecepatan dan ping tiap
+  sambungan, plus perbandingan tanpa VPN (butuh server 0.2.4).
 - Rencana berikutnya: hal yang sama untuk macOS (LaunchDaemon) dan Linux.
 
 ## Struktur kode
